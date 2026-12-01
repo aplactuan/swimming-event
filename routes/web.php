@@ -4,8 +4,8 @@ use App\Http\Controllers\AgeBracketController;
 use App\Http\Controllers\ClassificationController;
 use App\Http\Controllers\CompetitionController;
 use App\Http\Controllers\CompetitionHeatController;
-use App\Http\Controllers\CompetitionPointRuleController;
 use App\Http\Controllers\CompetitionLaneCardsController;
+use App\Http\Controllers\CompetitionPointRuleController;
 use App\Http\Controllers\CompetitionProgramController;
 use App\Http\Controllers\CompetitionResultController;
 use App\Http\Controllers\CompetitionStandingController;
@@ -16,12 +16,18 @@ use App\Http\Controllers\EventParticipantController;
 use App\Http\Controllers\EventTeamController;
 use App\Http\Controllers\ParticipantController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\PublicRegistrationController;
 use App\Http\Controllers\PublicResultController;
 use App\Http\Controllers\PublicStandingController;
 use App\Http\Controllers\TeamController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicResultController::class, 'home'])->name('home');
+Route::get('/register/{competition}', [PublicRegistrationController::class, 'create'])
+    ->name('public-registration.create');
+Route::post('/register/{competition}', [PublicRegistrationController::class, 'store'])
+    ->middleware('throttle:10,1')
+    ->name('public-registration.store');
 Route::get('/results/{competition}', [PublicResultController::class, 'index'])
     ->name('public-results.index');
 Route::get('/results/{competition}/standings', [PublicStandingController::class, 'index'])

@@ -21,7 +21,7 @@ class SwimmingCompetitionSeederTest extends TestCase
 
         $competition = Competition::query()->sole();
 
-        $this->assertSame(100, $competition->participants()->count());
+        $this->assertSame(128, $competition->participants()->count());
         $this->assertGreaterThan(0, $competition->participants()->where('age', '>', 0)->count());
 
         $competition->participants->each(function ($participant) use ($competition): void {
