@@ -45,6 +45,28 @@ class Competition extends Model
     }
 
     /**
+     * Determine whether swimmers can still register themselves for the competition.
+     *
+     * Registration is open while the competition is open and the registration
+     * deadline has not passed (the deadline day itself is still allowed).
+     */
+    public function isAcceptingRegistrations(): bool
+    {
+        return ! $this->isClosed()
+            && $this->registration_deadline->endOfDay()->isFuture();
+    }
+
+    /**
+     * Scope a query to competitions that are accepting public registrations.
+     */
+    public function scopeAcceptingRegistrations(Builder $query): Builder
+    {
+        return $query
+            ->where('is_close', false)
+            ->whereDate('registration_deadline', '>=', now()->toDateString());
+    }
+
+    /**
      * Count the events that are not ready for the competition to be closed.
      *
      * An event blocks the close when it has no heats at all, or when one of its

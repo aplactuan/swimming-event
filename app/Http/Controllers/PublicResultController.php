@@ -25,7 +25,23 @@ class PublicResultController extends Controller
             ->orderBy('name')
             ->get(['id', 'name', 'venue', 'competition_date']);
 
+        $registrations = Competition::query()
+            ->acceptingRegistrations()
+            ->orderBy('competition_date')
+            ->orderBy('name')
+            ->get(['id', 'name', 'venue', 'competition_date', 'registration_deadline']);
+
         return Inertia::render('Public/Home', [
+            'registrations' => $registrations
+                ->map(fn (Competition $competition): array => [
+                    'id' => $competition->id,
+                    'name' => $competition->name,
+                    'venue' => $competition->venue,
+                    'competition_date' => $competition->competition_date->toDateString(),
+                    'registration_deadline' => $competition->registration_deadline->toDateString(),
+                ])
+                ->values()
+                ->all(),
             'competitions' => $competitions
                 ->map(fn (Competition $competition): array => [
                     'id' => $competition->id,
