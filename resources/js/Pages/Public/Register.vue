@@ -116,18 +116,35 @@ const eligibleEventsFor = (swimmer: SwimmerEntry): RegistrationEvent[] => {
     );
 };
 
+/**
+ * Keep each swimmer's ticked events in step with what they qualify for: drop events
+ * that stop matching and tick events that newly match, so every eligible event starts
+ * checked while an event the user unticked stays unticked.
+ */
 watch(
-    () => form.swimmers.map((swimmer) => eligibleEventsFor(swimmer).map((event) => event.id)),
-    (eligibleIdsPerSwimmer) => {
-        form.swimmers.forEach((swimmer, index) => {
-            const eligibleIds = new Set(eligibleIdsPerSwimmer[index]);
-            const keptIds = swimmer.event_ids.filter((id) => eligibleIds.has(id));
+    () => new Map(
+        form.swimmers.map((swimmer) => [
+            swimmer.key,
+            eligibleEventsFor(swimmer).map((event) => event.id),
+        ]),
+    ),
+    (eligibleBySwimmer, previousEligibleBySwimmer) => {
+        form.swimmers.forEach((swimmer) => {
+            const eligibleIds = eligibleBySwimmer.get(swimmer.key) ?? [];
+            const previousIds = new Set(previousEligibleBySwimmer?.get(swimmer.key) ?? []);
+            const eligibleIdSet = new Set(eligibleIds);
 
-            if (keptIds.length !== swimmer.event_ids.length) {
-                swimmer.event_ids = keptIds;
+            const keptIds = swimmer.event_ids.filter((id) => eligibleIdSet.has(id));
+            const newlyEligibleIds = eligibleIds.filter(
+                (id) => ! previousIds.has(id) && ! keptIds.includes(id),
+            );
+
+            if (keptIds.length !== swimmer.event_ids.length || newlyEligibleIds.length > 0) {
+                swimmer.event_ids = [...keptIds, ...newlyEligibleIds];
             }
         });
     },
+    { immediate: true },
 );
 
 watch(
