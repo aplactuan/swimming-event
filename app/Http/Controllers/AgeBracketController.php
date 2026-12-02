@@ -3,13 +3,16 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\CopyAgeBracketRequest;
+use App\Http\Requests\ImportAgeBracketsRequest;
 use App\Http\Requests\ReorderAgeBracketsRequest;
 use App\Http\Requests\StoreAgeBracketRequest;
 use App\Http\Requests\UpdateAgeBracketRequest;
 use App\Models\AgeBracket;
 use App\Models\Classification;
 use App\Models\Competition;
+use App\Services\ImportAgeBrackets;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 
 class AgeBracketController extends Controller
@@ -30,6 +33,28 @@ class AgeBracketController extends Controller
         return redirect()
             ->route('competitions.show', $competition)
             ->with('status', 'age-bracket-created');
+    }
+
+    /**
+     * Import age brackets from a CSV into one or more classifications.
+     */
+    public function import(
+        ImportAgeBracketsRequest $request,
+        Competition $competition,
+        ImportAgeBrackets $importer,
+    ): RedirectResponse {
+        /** @var UploadedFile $file */
+        $file = $request->file('file');
+
+        /** @var list<string> $classificationIds */
+        $classificationIds = $request->validated('classification_ids');
+
+        $summary = $importer->import($competition, $file, $classificationIds);
+
+        return redirect()
+            ->route('competitions.show', $competition)
+            ->with('status', 'age-brackets-imported')
+            ->with('age_bracket_import_summary', $summary);
     }
 
     /**

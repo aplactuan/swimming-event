@@ -266,6 +266,12 @@ export interface ImportSummary {
     teams_created?: number;
 }
 
+export interface AgeBracketImportSummary {
+    imported: number;
+    skipped_duplicates: number;
+    skipped_invalid: number;
+}
+
 export type PageProps<
     T extends Record<string, unknown> = Record<string, unknown>,
 > = T & {
@@ -275,5 +281,6 @@ export type PageProps<
     flash: {
         status: string | null;
         import_summary: ImportSummary | null;
+        age_bracket_import_summary: AgeBracketImportSummary | null;
     };
 };

@@ -37,6 +37,7 @@ class HandleInertiaRequests extends Middleware
             'flash' => [
                 'status' => $request->session()->get('status'),
                 'import_summary' => $request->session()->get('import_summary'),
+                'age_bracket_import_summary' => $request->session()->get('age_bracket_import_summary'),
             ],
         ];
     }

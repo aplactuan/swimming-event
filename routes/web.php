@@ -79,6 +79,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::delete('/competitions/{competition}/classifications/{classification}', [ClassificationController::class, 'destroy'])
             ->name('classifications.destroy');
 
+        Route::post('/competitions/{competition}/age-brackets/import', [AgeBracketController::class, 'import'])
+            ->middleware('competition.open')
+            ->name('age-brackets.import');
         Route::post('/competitions/{competition}/classifications/{classification}/age-brackets', [AgeBracketController::class, 'store'])
             ->middleware('competition.open')
             ->name('age-brackets.store');
