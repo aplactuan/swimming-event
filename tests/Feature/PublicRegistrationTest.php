@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\EventGender;
+use App\Models\AgeBracket;
 use App\Models\Classification;
 use App\Models\Competition;
 use App\Models\Event;
@@ -20,6 +21,8 @@ class PublicRegistrationTest extends TestCase
     private Competition $competition;
 
     private Classification $classification;
+
+    private AgeBracket $ageBracket;
 
     private Event $freestyle;
 
@@ -51,6 +54,15 @@ class PublicRegistrationTest extends TestCase
             'gender' => EventGender::Female,
             'sort_order' => 2,
         ]);
+        $this->ageBracket = AgeBracket::factory()->for($this->classification)->create([
+            'name' => '10',
+            'start_birthday' => '2015-12-21',
+            'end_birthday' => '2016-12-20',
+        ]);
+
+        foreach ([$this->kickboard, $this->freestyle] as $event) {
+            $this->makeEligible($event, $this->classification, $this->ageBracket);
+        }
     }
 
     protected function tearDown(): void
@@ -80,6 +92,11 @@ class PublicRegistrationTest extends TestCase
                 ->has('events', 2)
                 ->where('events.0.name', '25m Kickboard')
                 ->where('events.1.name', '25m Freestyle')
+                ->where('events.0.eligibilities', [[
+                    'classification_id' => $this->classification->id,
+                    'start_birthday' => '2015-12-21',
+                    'end_birthday' => '2016-12-20',
+                ]])
                 ->has('genders', 2));
     }
 
@@ -241,7 +258,18 @@ class PublicRegistrationTest extends TestCase
     {
         $other = Competition::factory()->create(['registration_deadline' => '2026-12-10']);
         $otherClassification = Classification::factory()->create(['competition_id' => $other->id]);
-        $otherEvent = Event::factory()->create(['competition_id' => $other->id]);
+        $otherEvent = Event::factory()->create([
+            'competition_id' => $other->id,
+            'gender' => EventGender::Mixed,
+        ]);
+        $this->makeEligible(
+            $otherEvent,
+            $otherClassification,
+            AgeBracket::factory()->for($otherClassification)->create([
+                'start_birthday' => null,
+                'end_birthday' => '2020-12-31',
+            ]),
+        );
         Participant::factory()->create([
             'competition_id' => $this->competition->id,
             'first_name' => 'Ana',
@@ -254,6 +282,67 @@ class PublicRegistrationTest extends TestCase
         ]))->assertSessionHasNoErrors();
 
         $this->assertSame(1, $other->participants()->count());
+    }
+
+    public function test_events_for_another_gender_are_rejected(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->payload([
+            'gender' => 'male',
+        ]))->assertSessionHasErrors([
+            'event_ids.1' => "25m Freestyle is not open to this swimmer's classification, age, or gender.",
+        ])->assertSessionDoesntHaveErrors('event_ids.0');
+
+        $this->assertDatabaseCount('participants', 0);
+    }
+
+    public function test_events_outside_the_swimmers_age_bracket_are_rejected(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->payload([
+            'birthdate' => '2015-12-20',
+        ]))->assertSessionHasErrors(['event_ids.0', 'event_ids.1']);
+
+        $this->assertDatabaseCount('participants', 0);
+    }
+
+    public function test_events_for_another_classification_are_rejected(): void
+    {
+        $advanced = Classification::factory()->create([
+            'competition_id' => $this->competition->id,
+            'name' => 'Advanced',
+        ]);
+        $advancedEvent = Event::factory()->create([
+            'competition_id' => $this->competition->id,
+            'gender' => EventGender::Mixed,
+        ]);
+        $this->makeEligible(
+            $advancedEvent,
+            $advanced,
+            AgeBracket::factory()->for($advanced)->create([
+                'start_birthday' => '2015-12-21',
+                'end_birthday' => '2016-12-20',
+            ]),
+        );
+
+        $this->post(route('public-registration.store', $this->competition), $this->payload([
+            'event_ids' => [$this->kickboard->id, $advancedEvent->id],
+        ]))->assertSessionHasErrors('event_ids.1')
+            ->assertSessionDoesntHaveErrors('event_ids.0');
+
+        $this->assertDatabaseCount('participants', 0);
+    }
+
+    public function test_events_without_eligibility_rules_are_rejected(): void
+    {
+        $openEvent = Event::factory()->create([
+            'competition_id' => $this->competition->id,
+            'gender' => EventGender::Mixed,
+        ]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->payload([
+            'event_ids' => [$openEvent->id],
+        ]))->assertSessionHasErrors('event_ids.0');
+
+        $this->assertDatabaseCount('participants', 0);
     }
 
     public function test_the_home_page_lists_competitions_accepting_registrations(): void
@@ -271,6 +360,14 @@ class PublicRegistrationTest extends TestCase
                 ->has('registrations', 1)
                 ->where('registrations.0.id', $this->competition->id)
                 ->where('registrations.0.registration_deadline', '2026-12-10'));
+    }
+
+    private function makeEligible(Event $event, Classification $classification, AgeBracket $ageBracket): void
+    {
+        $event->eligibilities()->create([
+            'classification_id' => $classification->id,
+            'age_bracket_id' => $ageBracket->id,
+        ]);
     }
 
     /**

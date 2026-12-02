@@ -8,6 +8,7 @@ use App\Http\Requests\StorePublicRegistrationRequest;
 use App\Models\Classification;
 use App\Models\Competition;
 use App\Models\Event;
+use App\Models\EventEligibility;
 use App\Services\FindOrCreateTeam;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\RedirectResponse;
@@ -38,16 +39,7 @@ class PublicRegistrationController extends Controller
                 'registration_deadline' => $competition->registration_deadline->toDateString(),
             ],
             'classifications' => $this->classificationOptions($competition),
-            'events' => $competition->events()
-                ->where('type', EventType::Individual)
-                ->get(['id', 'name', 'gender'])
-                ->map(fn (Event $event): array => [
-                    'id' => $event->id,
-                    'name' => $event->name,
-                    'gender' => $event->gender->value,
-                ])
-                ->values()
-                ->all(),
+            'events' => $this->eventOptions($competition),
             'genders' => array_map(
                 fn (ParticipantGender $gender): array => [
                     'value' => $gender->value,
@@ -92,6 +84,35 @@ class PublicRegistrationController extends Controller
         return redirect()
             ->route('public-registration.create', $competition)
             ->with('status', 'registration-submitted');
+    }
+
+    /**
+     * Individual events with the classification and birthday ranges each one is open to.
+     *
+     * @return list<array{id: string, name: string, gender: string, eligibilities: list<array{classification_id: string, start_birthday: ?string, end_birthday: ?string}>}>
+     */
+    private function eventOptions(Competition $competition): array
+    {
+        return $competition->events()
+            ->where('type', EventType::Individual)
+            ->with('eligibilities.ageBracket')
+            ->get(['id', 'name', 'gender'])
+            ->map(fn (Event $event): array => [
+                'id' => $event->id,
+                'name' => $event->name,
+                'gender' => $event->gender->value,
+                'eligibilities' => $event->eligibilities
+                    ->filter(fn (EventEligibility $eligibility): bool => $eligibility->ageBracket !== null)
+                    ->map(fn (EventEligibility $eligibility): array => [
+                        'classification_id' => $eligibility->classification_id,
+                        'start_birthday' => $eligibility->ageBracket->start_birthday?->toDateString(),
+                        'end_birthday' => $eligibility->ageBracket->end_birthday?->toDateString(),
+                    ])
+                    ->values()
+                    ->all(),
+            ])
+            ->values()
+            ->all();
     }
 
     /**
