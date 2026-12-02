@@ -5,6 +5,9 @@ namespace App\Http\Requests;
 use App\Enums\EventType;
 use App\Enums\ParticipantGender;
 use App\Models\Competition;
+use App\Models\Event;
+use App\Models\Participant;
+use App\Services\ParticipantEventSync;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
@@ -73,11 +76,43 @@ class StorePublicRegistrationRequest extends FormRequest
      *
      * The birthdate is ignored on purpose: the same name is treated as the same swimmer.
      *
+     * Also reject events the swimmer's classification, age bracket, or gender does not qualify for.
+     *
      * @return array<int, callable(Validator): void>
      */
-    public function after(): array
+    public function after(ParticipantEventSync $eventSync): array
     {
         return [
+            function (Validator $validator) use ($eventSync): void {
+                if ($validator->errors()->hasAny(['birthdate', 'gender', 'classification_id', 'event_ids', 'event_ids.*'])) {
+                    return;
+                }
+
+                $swimmer = new Participant([
+                    'competition_id' => $this->competition()->id,
+                    'classification_id' => $this->input('classification_id'),
+                    'birthdate' => $this->input('birthdate'),
+                    'gender' => $this->input('gender'),
+                ]);
+
+                /** @var list<string> $eventIds */
+                $eventIds = $this->input('event_ids');
+
+                $events = Event::query()
+                    ->whereKey($eventIds)
+                    ->with('eligibilities.ageBracket')
+                    ->get()
+                    ->keyBy('id');
+
+                foreach ($eventIds as $index => $eventId) {
+                    if (! $eventSync->matches($swimmer, $events[$eventId])) {
+                        $validator->errors()->add(
+                            "event_ids.{$index}",
+                            "{$events[$eventId]->name} is not open to this swimmer's classification, age, or gender.",
+                        );
+                    }
+                }
+            },
             function (Validator $validator): void {
                 if ($validator->errors()->hasAny(['first_name', 'last_name'])) {
                     return;

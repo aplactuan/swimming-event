@@ -6,7 +6,7 @@ import TextInput from '@/Components/TextInput.vue';
 import PublicLayout from '@/Layouts/PublicLayout.vue';
 import { EventGender, ParticipantGender } from '@/types';
 import { Head, Link, useForm, usePage } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { computed, watch } from 'vue';
 
 type RegistrationCompetition = {
     id: string;
@@ -16,10 +16,17 @@ type RegistrationCompetition = {
     registration_deadline: string;
 };
 
+type RegistrationEventEligibility = {
+    classification_id: string;
+    start_birthday: string | null;
+    end_birthday: string | null;
+};
+
 type RegistrationEvent = {
     id: string;
     name: string;
     gender: EventGender;
+    eligibilities: RegistrationEventEligibility[];
 };
 
 const props = defineProps<{
@@ -43,6 +50,41 @@ const form = useForm({
     has_team: true,
     team_name: '',
     event_ids: [] as string[],
+});
+
+const hasSwimmerDetails = computed(
+    () => form.birthdate !== '' && form.gender !== '' && form.classification_id !== '',
+);
+
+const isBirthdateInRange = (eligibility: RegistrationEventEligibility) => {
+    const { start_birthday: start, end_birthday: end } = eligibility;
+
+    if (start === null && end === null) {
+        return false;
+    }
+
+    return (start === null || form.birthdate >= start)
+        && (end === null || form.birthdate <= end);
+};
+
+const eligibleEvents = computed(() => {
+    if (! hasSwimmerDetails.value) {
+        return [];
+    }
+
+    return props.events.filter(
+        (event) => (event.gender === 'mixed' || event.gender === form.gender)
+            && event.eligibilities.some(
+                (eligibility) => eligibility.classification_id === form.classification_id
+                    && isBirthdateInRange(eligibility),
+            ),
+    );
+});
+
+watch(eligibleEvents, (events) => {
+    const eligibleIds = new Set(events.map((event) => event.id));
+
+    form.event_ids = form.event_ids.filter((id) => eligibleIds.has(id));
 });
 
 const eventErrors = computed(() =>
@@ -226,9 +268,15 @@ const submit = () => {
                     <p v-if="events.length === 0" class="text-sm text-ink-muted">
                         No events have been set up for this competition yet.
                     </p>
+                    <p v-else-if="! hasSwimmerDetails" class="text-sm text-ink-muted">
+                        Enter the swimmer's birthday, gender, and classification to see the events they can join.
+                    </p>
+                    <p v-else-if="eligibleEvents.length === 0" class="text-sm text-ink-muted">
+                        No events are open to this swimmer's classification, age, and gender.
+                    </p>
                     <div v-else class="grid gap-2 sm:grid-cols-2">
                         <label
-                            v-for="event in events"
+                            v-for="event in eligibleEvents"
                             :key="event.id"
                             class="flex items-center gap-3 rounded-lg border border-surface-muted px-3 py-2 text-sm text-ink hover:border-aqua-deep/40"
                         >
