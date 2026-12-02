@@ -12,6 +12,7 @@ import DeleteTeamModal from '@/Pages/Competitions/Partials/DeleteTeamModal.vue';
 import EventFormModal from '@/Pages/Competitions/Partials/EventFormModal.vue';
 import EventGeneratorModal from '@/Pages/Competitions/Partials/EventGeneratorModal.vue';
 import GenerateAllHeatsModal from '@/Pages/Competitions/Partials/GenerateAllHeatsModal.vue';
+import ImportAgeBracketsModal from '@/Pages/Competitions/Partials/ImportAgeBracketsModal.vue';
 import ImportParticipantsModal from '@/Pages/Competitions/Partials/ImportParticipantsModal.vue';
 import OpenCompetitionModal from '@/Pages/Competitions/Partials/OpenCompetitionModal.vue';
 import ParticipantFormModal from '@/Pages/Competitions/Partials/ParticipantFormModal.vue';
@@ -83,6 +84,7 @@ const generateAllHeatsModal = ref<{ open: () => void } | null>(null);
 const deleteEventModal = ref<{ open: (event: CompetitionEvent) => void } | null>(null);
 const participantFormModal = ref<{ open: (participant?: Participant) => void } | null>(null);
 const importParticipantsModal = ref<{ open: () => void } | null>(null);
+const importAgeBracketsModal = ref<{ open: () => void } | null>(null);
 const deleteParticipantModal = ref<{ open: (participant: Participant) => void } | null>(null);
 const teamFormModal = ref<{ open: (team?: Team) => void } | null>(null);
 const deleteTeamModal = ref<{ open: (team: Team) => void } | null>(null);
@@ -175,6 +177,32 @@ const importSummaryMessage = computed(() => {
     if (summary.teams_created !== undefined && summary.teams_created > 0) {
         parts.push(
             `Created ${summary.teams_created} ${summary.teams_created === 1 ? 'team' : 'teams'}.`,
+        );
+    }
+
+    return parts.join(' ');
+});
+
+const ageBracketImportSummaryMessage = computed(() => {
+    const summary = page.props.flash.age_bracket_import_summary;
+
+    if (summary === null) {
+        return '';
+    }
+
+    const parts = [
+        `Imported ${summary.imported} age ${summary.imported === 1 ? 'bracket' : 'brackets'}.`,
+    ];
+
+    if (summary.skipped_duplicates > 0) {
+        parts.push(
+            `Skipped ${summary.skipped_duplicates} existing ${summary.skipped_duplicates === 1 ? 'bracket' : 'brackets'}.`,
+        );
+    }
+
+    if (summary.skipped_invalid > 0) {
+        parts.push(
+            `Skipped ${summary.skipped_invalid} invalid ${summary.skipped_invalid === 1 ? 'row' : 'rows'}.`,
         );
     }
 
@@ -1253,14 +1281,30 @@ const formatParticipantName = (participant: Participant) =>
                             birthday cutoffs.
                         </p>
                     </div>
-                    <button
-                        v-if="! isCompetitionClosed"
-                        type="button"
-                        class="sm-btn-secondary"
-                        @click="classificationFormModal?.open()"
-                    >
-                        Add classification
-                    </button>
+                    <div v-if="! isCompetitionClosed" class="flex flex-wrap gap-2">
+                        <button
+                            v-if="classificationList.length > 0"
+                            type="button"
+                            class="sm-btn-secondary"
+                            @click="importAgeBracketsModal?.open()"
+                        >
+                            Import age brackets
+                        </button>
+                        <button
+                            type="button"
+                            class="sm-btn-secondary"
+                            @click="classificationFormModal?.open()"
+                        >
+                            Add classification
+                        </button>
+                    </div>
+                </div>
+
+                <div
+                    v-if="ageBracketImportSummaryMessage"
+                    class="mt-4 rounded-xl bg-surface px-4 py-3 text-sm text-ink"
+                >
+                    {{ ageBracketImportSummaryMessage }}
                 </div>
 
                 <div v-if="classificationList.length === 0" class="mt-6 rounded-xl bg-surface px-4 py-6 text-sm text-ink-muted">
@@ -1543,6 +1587,11 @@ const formatParticipantName = (participant: Participant) =>
         <DeleteAgeBracketModal
             ref="deleteAgeBracketModal"
             :competition="competition"
+        />
+        <ImportAgeBracketsModal
+            ref="importAgeBracketsModal"
+            :competition="competition"
+            :classifications="rootClassifications"
         />
         <ImportParticipantsModal
             ref="importParticipantsModal"
