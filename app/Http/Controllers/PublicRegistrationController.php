@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\EventType;
 use App\Enums\ParticipantGender;
+use App\Enums\RegistrationType;
 use App\Http\Requests\StorePublicRegistrationRequest;
 use App\Models\Classification;
 use App\Models\Competition;
@@ -51,7 +52,8 @@ class PublicRegistrationController extends Controller
     }
 
     /**
-     * Register a swimmer, their team, and the events they chose.
+     * Register one individual swimmer as Unattached, or a team with one or more swimmers,
+     * entering each swimmer in the events they chose.
      */
     public function store(
         StorePublicRegistrationRequest $request,
@@ -63,22 +65,26 @@ class PublicRegistrationController extends Controller
         $validated = $request->validated();
 
         DB::transaction(function () use ($competition, $findOrCreateTeam, $validated): void {
+            $isTeam = $validated['registration_type'] === RegistrationType::Team->value;
+
             $team = $findOrCreateTeam->handle(
                 $competition,
-                $validated['has_team'] ? $validated['team_name'] : self::UNATTACHED_TEAM,
+                $isTeam ? $validated['team_name'] : self::UNATTACHED_TEAM,
             );
 
-            $participant = $competition->participants()->create([
-                'first_name' => $validated['first_name'],
-                'last_name' => $validated['last_name'],
-                'birthdate' => $validated['birthdate'],
-                'gender' => $validated['gender'],
-                'classification_id' => $validated['classification_id'],
-                'team_id' => $team->id,
-                'paid' => true,
-            ]);
+            foreach ($validated['swimmers'] as $swimmer) {
+                $participant = $competition->participants()->create([
+                    'first_name' => $swimmer['first_name'],
+                    'last_name' => $swimmer['last_name'],
+                    'birthdate' => $swimmer['birthdate'],
+                    'gender' => $swimmer['gender'],
+                    'classification_id' => $swimmer['classification_id'],
+                    'team_id' => $team->id,
+                    'paid' => true,
+                ]);
 
-            $participant->events()->attach($validated['event_ids']);
+                $participant->events()->attach($swimmer['event_ids']);
+            }
         });
 
         return redirect()
