@@ -105,7 +105,7 @@ class PublicRegistrationTest extends TestCase
         $this->competition->forceFill(['is_close' => true])->save();
 
         $this->get(route('public-registration.create', $this->competition))->assertNotFound();
-        $this->post(route('public-registration.store', $this->competition), $this->payload())->assertNotFound();
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload())->assertNotFound();
 
         $this->assertDatabaseCount('participants', 0);
     }
@@ -115,7 +115,7 @@ class PublicRegistrationTest extends TestCase
         Carbon::setTestNow('2026-12-11 08:00:00');
 
         $this->get(route('public-registration.create', $this->competition))->assertNotFound();
-        $this->post(route('public-registration.store', $this->competition), $this->payload())->assertNotFound();
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload())->assertNotFound();
     }
 
     public function test_the_form_is_still_available_on_the_deadline_day(): void
@@ -125,9 +125,9 @@ class PublicRegistrationTest extends TestCase
         $this->get(route('public-registration.create', $this->competition))->assertOk();
     }
 
-    public function test_a_guest_registers_a_paid_swimmer_entered_only_in_the_chosen_events(): void
+    public function test_an_individual_is_registered_as_a_paid_unattached_swimmer_in_the_chosen_events(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'event_ids' => [$this->freestyle->id],
         ]))
             ->assertRedirect(route('public-registration.create', $this->competition))
@@ -140,19 +140,111 @@ class PublicRegistrationTest extends TestCase
         $this->assertTrue($participant->paid);
         $this->assertSame(10, $participant->age);
         $this->assertSame($this->classification->id, $participant->classification_id);
+        $this->assertSame('Unattached', $participant->team->name);
         $this->assertSame([$this->freestyle->id], $participant->events()->pluck('events.id')->all());
+    }
+
+    public function test_individuals_ignore_any_team_name_and_share_the_unattached_team(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), [
+            ...$this->individualPayload(),
+            'team_name' => 'Sharks Swim Club',
+        ])->assertSessionHasNoErrors();
+
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
+            'first_name' => 'Ben',
+        ]))->assertSessionHasNoErrors();
+
+        $team = Team::query()->sole();
+
+        $this->assertSame('Unattached', $team->name);
+        $this->assertSame(2, $team->participants()->count());
+    }
+
+    public function test_an_individual_registration_is_limited_to_one_swimmer(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), [
+            'registration_type' => 'individual',
+            'swimmers' => [$this->swimmer(), $this->swimmer(['first_name' => 'Ben'])],
+        ])->assertSessionHasErrors([
+            'swimmers' => 'An individual registration is for one swimmer only.',
+        ]);
+
+        $this->assertDatabaseCount('participants', 0);
+    }
+
+    public function test_a_team_registers_several_swimmers_in_one_submission(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(['event_ids' => [$this->freestyle->id]]),
+            $this->swimmer([
+                'first_name' => 'Ben',
+                'last_name' => 'Reyes',
+                'gender' => 'male',
+                'event_ids' => [$this->kickboard->id],
+            ]),
+        ]))
+            ->assertRedirect(route('public-registration.create', $this->competition))
+            ->assertSessionHas('status', 'registration-submitted');
+
+        $team = Team::query()->sole();
+        $this->assertSame('Sharks Swim Club', $team->name);
+
+        $ana = Participant::query()->where('first_name', 'Ana')->sole();
+        $ben = Participant::query()->where('first_name', 'Ben')->sole();
+
+        $this->assertSame($team->id, $ana->team_id);
+        $this->assertSame($team->id, $ben->team_id);
+        $this->assertTrue($ben->paid);
+        $this->assertSame([$this->freestyle->id], $ana->events()->pluck('events.id')->all());
+        $this->assertSame([$this->kickboard->id], $ben->events()->pluck('events.id')->all());
+    }
+
+    public function test_a_team_registration_saves_nothing_when_any_swimmer_is_invalid(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(),
+            $this->swimmer(['first_name' => 'Ben', 'gender' => 'male']),
+        ]))->assertSessionHasErrors('swimmers.1.event_ids.1')
+            ->assertSessionDoesntHaveErrors(['swimmers.0.event_ids.0', 'swimmers.0.event_ids.1']);
+
+        $this->assertDatabaseCount('participants', 0);
+        $this->assertDatabaseCount('teams', 0);
+    }
+
+    public function test_teammates_can_choose_the_same_event_and_repeated_ticks_are_ignored(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(['event_ids' => [$this->kickboard->id, $this->kickboard->id]]),
+            $this->swimmer(['first_name' => 'Ben', 'event_ids' => [$this->kickboard->id]]),
+        ]))->assertSessionHasNoErrors();
+
+        $this->assertSame(2, $this->kickboard->participants()->count());
+    }
+
+    public function test_a_team_cannot_list_the_same_swimmer_twice(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(),
+            $this->swimmer(['first_name' => ' ana ', 'last_name' => 'CRUZ']),
+        ]))->assertSessionHasErrors([
+            'swimmers.1.first_name' => 'This swimmer is listed more than once.',
+        ])->assertSessionDoesntHaveErrors('swimmers.0.first_name');
+
+        $this->assertDatabaseCount('participants', 0);
     }
 
     public function test_a_new_team_is_created_and_an_existing_team_is_reused(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'team_name' => 'Sharks Swim Club',
-        ]))->assertSessionHasNoErrors();
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer()],
+            'Sharks Swim Club',
+        ))->assertSessionHasNoErrors();
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'first_name' => 'Ben',
-            'team_name' => '  sharks   SWIM club ',
-        ]))->assertSessionHasNoErrors();
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer(['first_name' => 'Ben'])],
+            '  sharks   SWIM club ',
+        ))->assertSessionHasNoErrors();
 
         $team = Team::query()->sole();
 
@@ -167,54 +259,50 @@ class PublicRegistrationTest extends TestCase
             'name' => 'Dolphins',
         ]);
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'team_name' => 'DOLPHINS',
-        ]))->assertSessionHasNoErrors();
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer()],
+            'DOLPHINS',
+        ))->assertSessionHasNoErrors();
 
         $this->assertDatabaseCount('teams', 1);
         $this->assertSame($team->id, Participant::query()->sole()->team_id);
     }
 
-    public function test_swimmers_without_a_team_are_entered_as_unattached(): void
-    {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'has_team' => false,
-            'team_name' => '',
-        ]))->assertSessionHasNoErrors();
-
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'first_name' => 'Ben',
-            'has_team' => false,
-        ]))->assertSessionHasNoErrors();
-
-        $team = Team::query()->sole();
-
-        $this->assertSame('Unattached', $team->name);
-        $this->assertSame(2, $team->participants()->count());
-    }
-
     public function test_required_fields_are_validated(): void
     {
         $this->post(route('public-registration.store', $this->competition), [])
-            ->assertSessionHasErrors([
-                'first_name',
-                'last_name',
-                'birthdate',
-                'gender',
-                'classification_id',
-                'has_team',
-                'event_ids',
-            ]);
+            ->assertSessionHasErrors(['registration_type', 'swimmers']);
+
+        $this->post(route('public-registration.store', $this->competition), [
+            'registration_type' => 'team',
+            'swimmers' => [[]],
+        ])->assertSessionHasErrors([
+            'team_name',
+            'swimmers.0.first_name',
+            'swimmers.0.last_name',
+            'swimmers.0.birthdate',
+            'swimmers.0.gender',
+            'swimmers.0.classification_id',
+            'swimmers.0.event_ids',
+        ]);
 
         $this->assertDatabaseCount('participants', 0);
     }
 
-    public function test_a_team_name_is_required_when_the_swimmer_has_a_team(): void
+    public function test_the_registration_type_must_be_individual_or_team(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'has_team' => true,
-            'team_name' => '   ',
-        ]))->assertSessionHasErrors('team_name');
+        $this->post(route('public-registration.store', $this->competition), [
+            ...$this->individualPayload(),
+            'registration_type' => 'club',
+        ])->assertSessionHasErrors('registration_type');
+    }
+
+    public function test_a_team_name_is_required_for_a_team_registration(): void
+    {
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer()],
+            '   ',
+        ))->assertSessionHasErrors(['team_name' => 'Enter your team name.']);
     }
 
     public function test_relay_events_and_events_from_other_competitions_are_rejected(): void
@@ -222,9 +310,9 @@ class PublicRegistrationTest extends TestCase
         $relay = Event::factory()->relay()->create(['competition_id' => $this->competition->id]);
         $otherEvent = Event::factory()->create();
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'event_ids' => [$relay->id, $otherEvent->id],
-        ]))->assertSessionHasErrors(['event_ids.0', 'event_ids.1']);
+        ]))->assertSessionHasErrors(['swimmers.0.event_ids.0', 'swimmers.0.event_ids.1']);
 
         $this->assertDatabaseCount('participants', 0);
     }
@@ -233,22 +321,25 @@ class PublicRegistrationTest extends TestCase
     {
         $otherClassification = Classification::factory()->create();
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'classification_id' => $otherClassification->id,
-        ]))->assertSessionHasErrors('classification_id');
+        ]))->assertSessionHasErrors('swimmers.0.classification_id');
     }
 
     public function test_a_swimmer_with_the_same_name_cannot_register_twice_even_with_a_different_birthdate(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload())
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload())
             ->assertSessionHasNoErrors();
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
-            'first_name' => ' ANA ',
-            'last_name' => 'cruz',
-            'birthdate' => '2012-01-01',
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(['first_name' => 'Ben']),
+            $this->swimmer([
+                'first_name' => ' ANA ',
+                'last_name' => 'cruz',
+                'birthdate' => '2016-01-01',
+            ]),
         ]))->assertSessionHasErrors([
-            'first_name' => 'This swimmer is already registered for this competition.',
+            'swimmers.1.first_name' => 'This swimmer is already registered for this competition.',
         ]);
 
         $this->assertDatabaseCount('participants', 1);
@@ -276,7 +367,7 @@ class PublicRegistrationTest extends TestCase
             'last_name' => 'Cruz',
         ]);
 
-        $this->post(route('public-registration.store', $other), $this->payload([
+        $this->post(route('public-registration.store', $other), $this->individualPayload([
             'classification_id' => $otherClassification->id,
             'event_ids' => [$otherEvent->id],
         ]))->assertSessionHasNoErrors();
@@ -286,20 +377,20 @@ class PublicRegistrationTest extends TestCase
 
     public function test_events_for_another_gender_are_rejected(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'gender' => 'male',
         ]))->assertSessionHasErrors([
-            'event_ids.1' => "25m Freestyle is not open to this swimmer's classification, age, or gender.",
-        ])->assertSessionDoesntHaveErrors('event_ids.0');
+            'swimmers.0.event_ids.1' => "25m Freestyle is not open to this swimmer's classification, age, or gender.",
+        ])->assertSessionDoesntHaveErrors('swimmers.0.event_ids.0');
 
         $this->assertDatabaseCount('participants', 0);
     }
 
     public function test_events_outside_the_swimmers_age_bracket_are_rejected(): void
     {
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'birthdate' => '2015-12-20',
-        ]))->assertSessionHasErrors(['event_ids.0', 'event_ids.1']);
+        ]))->assertSessionHasErrors(['swimmers.0.event_ids.0', 'swimmers.0.event_ids.1']);
 
         $this->assertDatabaseCount('participants', 0);
     }
@@ -323,10 +414,10 @@ class PublicRegistrationTest extends TestCase
             ]),
         );
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'event_ids' => [$this->kickboard->id, $advancedEvent->id],
-        ]))->assertSessionHasErrors('event_ids.1')
-            ->assertSessionDoesntHaveErrors('event_ids.0');
+        ]))->assertSessionHasErrors('swimmers.0.event_ids.1')
+            ->assertSessionDoesntHaveErrors('swimmers.0.event_ids.0');
 
         $this->assertDatabaseCount('participants', 0);
     }
@@ -338,9 +429,9 @@ class PublicRegistrationTest extends TestCase
             'gender' => EventGender::Mixed,
         ]);
 
-        $this->post(route('public-registration.store', $this->competition), $this->payload([
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload([
             'event_ids' => [$openEvent->id],
-        ]))->assertSessionHasErrors('event_ids.0');
+        ]))->assertSessionHasErrors('swimmers.0.event_ids.0');
 
         $this->assertDatabaseCount('participants', 0);
     }
@@ -374,7 +465,7 @@ class PublicRegistrationTest extends TestCase
      * @param  array<string, mixed>  $overrides
      * @return array<string, mixed>
      */
-    private function payload(array $overrides = []): array
+    private function swimmer(array $overrides = []): array
     {
         return array_merge([
             'first_name' => 'Ana',
@@ -382,9 +473,32 @@ class PublicRegistrationTest extends TestCase
             'birthdate' => '2016-05-14',
             'gender' => 'female',
             'classification_id' => $this->classification->id,
-            'has_team' => true,
-            'team_name' => 'Sharks Swim Club',
             'event_ids' => [$this->kickboard->id, $this->freestyle->id],
         ], $overrides);
+    }
+
+    /**
+     * @param  array<string, mixed>  $swimmerOverrides
+     * @return array<string, mixed>
+     */
+    private function individualPayload(array $swimmerOverrides = []): array
+    {
+        return [
+            'registration_type' => 'individual',
+            'swimmers' => [$this->swimmer($swimmerOverrides)],
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $swimmers
+     * @return array<string, mixed>
+     */
+    private function teamPayload(array $swimmers, string $teamName = 'Sharks Swim Club'): array
+    {
+        return [
+            'registration_type' => 'team',
+            'team_name' => $teamName,
+            'swimmers' => $swimmers,
+        ];
     }
 }

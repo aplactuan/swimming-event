@@ -29,6 +29,18 @@ type RegistrationEvent = {
     eligibilities: RegistrationEventEligibility[];
 };
 
+type RegistrationType = 'individual' | 'team';
+
+type SwimmerEntry = {
+    key: number;
+    first_name: string;
+    last_name: string;
+    birthdate: string;
+    gender: ParticipantGender | '';
+    classification_id: string;
+    event_ids: string[];
+};
+
 const props = defineProps<{
     competition: RegistrationCompetition;
     classifications: { id: string; label: string }[];
@@ -41,57 +53,100 @@ const submitted = computed(
     () => page.props.flash.status === 'registration-submitted',
 );
 
-const form = useForm({
+const defaultClassificationId = computed(() => props.classifications[0]?.id ?? '');
+
+let nextSwimmerKey = 1;
+
+const newSwimmer = (): SwimmerEntry => ({
+    key: nextSwimmerKey++,
     first_name: '',
     last_name: '',
     birthdate: '',
-    gender: '' as ParticipantGender | '',
-    classification_id: '',
-    has_team: true,
-    team_name: '',
-    event_ids: [] as string[],
+    gender: '',
+    classification_id: defaultClassificationId.value,
+    event_ids: [],
 });
 
-const hasSwimmerDetails = computed(
-    () => form.birthdate !== '' && form.gender !== '' && form.classification_id !== '',
-);
+const form = useForm({
+    registration_type: '' as RegistrationType | '',
+    team_name: '',
+    swimmers: [newSwimmer()],
+});
 
-const isBirthdateInRange = (eligibility: RegistrationEventEligibility) => {
+const isTeam = computed(() => form.registration_type === 'team');
+
+const errors = computed(() => form.errors as Record<string, string | undefined>);
+
+const swimmerError = (index: number, field: string) =>
+    errors.value[`swimmers.${index}.${field}`];
+
+const swimmerEventErrors = (index: number) =>
+    Object.entries(errors.value)
+        .filter(([key]) =>
+            key === `swimmers.${index}.event_ids`
+            || key.startsWith(`swimmers.${index}.event_ids.`))
+        .map(([, message]) => message)
+        .filter((message): message is string => message !== undefined);
+
+const hasSwimmerDetails = (swimmer: SwimmerEntry) =>
+    swimmer.birthdate !== '' && swimmer.gender !== '' && swimmer.classification_id !== '';
+
+const isBirthdateInRange = (birthdate: string, eligibility: RegistrationEventEligibility) => {
     const { start_birthday: start, end_birthday: end } = eligibility;
 
     if (start === null && end === null) {
         return false;
     }
 
-    return (start === null || form.birthdate >= start)
-        && (end === null || form.birthdate <= end);
+    return (start === null || birthdate >= start)
+        && (end === null || birthdate <= end);
 };
 
-const eligibleEvents = computed(() => {
-    if (! hasSwimmerDetails.value) {
+const eligibleEventsFor = (swimmer: SwimmerEntry): RegistrationEvent[] => {
+    if (! hasSwimmerDetails(swimmer)) {
         return [];
     }
 
     return props.events.filter(
-        (event) => (event.gender === 'mixed' || event.gender === form.gender)
+        (event) => (event.gender === 'mixed' || event.gender === swimmer.gender)
             && event.eligibilities.some(
-                (eligibility) => eligibility.classification_id === form.classification_id
-                    && isBirthdateInRange(eligibility),
+                (eligibility) => eligibility.classification_id === swimmer.classification_id
+                    && isBirthdateInRange(swimmer.birthdate, eligibility),
             ),
     );
-});
+};
 
-watch(eligibleEvents, (events) => {
-    const eligibleIds = new Set(events.map((event) => event.id));
+watch(
+    () => form.swimmers.map((swimmer) => eligibleEventsFor(swimmer).map((event) => event.id)),
+    (eligibleIdsPerSwimmer) => {
+        form.swimmers.forEach((swimmer, index) => {
+            const eligibleIds = new Set(eligibleIdsPerSwimmer[index]);
+            const keptIds = swimmer.event_ids.filter((id) => eligibleIds.has(id));
 
-    form.event_ids = form.event_ids.filter((id) => eligibleIds.has(id));
-});
-
-const eventErrors = computed(() =>
-    Object.entries(form.errors)
-        .filter(([key]) => key === 'event_ids' || key.startsWith('event_ids.'))
-        .map(([, message]) => message),
+            if (keptIds.length !== swimmer.event_ids.length) {
+                swimmer.event_ids = keptIds;
+            }
+        });
+    },
 );
+
+watch(
+    () => form.registration_type,
+    (type) => {
+        if (type === 'individual' && form.swimmers.length > 1) {
+            form.swimmers = form.swimmers.slice(0, 1);
+        }
+    },
+);
+
+const addSwimmer = () => {
+    form.swimmers.push(newSwimmer());
+};
+
+const removeSwimmer = (index: number) => {
+    form.swimmers.splice(index, 1);
+    form.clearErrors();
+};
 
 const genderLabel: Record<EventGender, string> = {
     male: 'Male',
@@ -107,10 +162,19 @@ const formatDate = (value: string) =>
     }).format(new Date(`${value}T00:00:00`));
 
 const submit = () => {
-    form.post(route('public-registration.store', props.competition.id), {
-        preserveScroll: true,
-        onSuccess: () => form.reset(),
-    });
+    form
+        .transform((data) => ({
+            registration_type: data.registration_type,
+            team_name: isTeam.value ? data.team_name : null,
+            swimmers: data.swimmers.map(({ key: _key, ...swimmer }) => swimmer),
+        }))
+        .post(route('public-registration.store', props.competition.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                form.team_name = '';
+                form.swimmers = [newSwimmer()];
+            },
+        });
 };
 </script>
 
@@ -136,175 +200,218 @@ const submit = () => {
                 class="rounded-card border border-aqua-deep/30 bg-aqua/10 px-5 py-4 text-sm font-medium text-ink"
                 role="status"
             >
-                Registration received. You can register another swimmer below.
+                Registration received. You can register more swimmers below.
             </div>
 
-            <form class="sm-card space-y-8" @submit.prevent="submit">
-                <section class="grid gap-5 sm:grid-cols-2">
-                    <div>
-                        <InputLabel for="first_name" value="First name" />
-                        <TextInput
-                            id="first_name"
-                            v-model="form.first_name"
-                            type="text"
-                            class="mt-1 block w-full"
-                            required
-                            autocomplete="given-name"
-                        />
-                        <InputError class="mt-2" :message="form.errors.first_name" />
-                    </div>
-
-                    <div>
-                        <InputLabel for="last_name" value="Last name" />
-                        <TextInput
-                            id="last_name"
-                            v-model="form.last_name"
-                            type="text"
-                            class="mt-1 block w-full"
-                            required
-                            autocomplete="family-name"
-                        />
-                        <InputError class="mt-2" :message="form.errors.last_name" />
-                    </div>
-
-                    <div>
-                        <InputLabel for="birthdate" value="Birthday" />
-                        <TextInput
-                            id="birthdate"
-                            v-model="form.birthdate"
-                            type="date"
-                            class="mt-1 block w-full"
-                            required
-                        />
-                        <InputError class="mt-2" :message="form.errors.birthdate" />
-                    </div>
-
-                    <div>
-                        <InputLabel for="gender" value="Gender" />
-                        <select
-                            id="gender"
-                            v-model="form.gender"
-                            class="sm-input mt-1 block w-full"
-                            required
-                        >
-                            <option disabled value="">Select gender</option>
-                            <option
-                                v-for="gender in genders"
-                                :key="gender.value"
-                                :value="gender.value"
-                            >
-                                {{ gender.label }}
-                            </option>
-                        </select>
-                        <InputError class="mt-2" :message="form.errors.gender" />
-                    </div>
-
-                    <div class="sm:col-span-2">
-                        <InputLabel for="classification_id" value="Classification" />
-                        <select
-                            id="classification_id"
-                            v-model="form.classification_id"
-                            class="sm-input mt-1 block w-full"
-                            required
-                        >
-                            <option disabled value="">Select classification</option>
-                            <option
-                                v-for="classification in classifications"
-                                :key="classification.id"
-                                :value="classification.id"
-                            >
-                                {{ classification.label }}
-                            </option>
-                        </select>
-                        <InputError class="mt-2" :message="form.errors.classification_id" />
-                    </div>
-                </section>
-
-                <fieldset class="space-y-3">
-                    <legend class="text-sm font-medium text-ink">Does the swimmer have a team?</legend>
-                    <div class="flex gap-6">
-                        <label class="flex items-center gap-2 text-sm text-ink">
-                            <input
-                                v-model="form.has_team"
-                                type="radio"
-                                name="has_team"
-                                :value="true"
-                                class="border-surface-muted text-ink focus:ring-ink/20"
-                            >
-                            Yes
-                        </label>
-                        <label class="flex items-center gap-2 text-sm text-ink">
-                            <input
-                                v-model="form.has_team"
-                                type="radio"
-                                name="has_team"
-                                :value="false"
-                                class="border-surface-muted text-ink focus:ring-ink/20"
-                            >
-                            No
-                        </label>
-                    </div>
-
-                    <div v-if="form.has_team" class="max-w-md">
-                        <InputLabel for="team_name" value="Team name" />
-                        <TextInput
-                            id="team_name"
-                            v-model="form.team_name"
-                            type="text"
-                            class="mt-1 block w-full"
-                            required
-                            autocomplete="organization"
-                        />
-                    </div>
-                    <p v-else class="text-sm text-ink-muted">
-                        The swimmer will be entered as <span class="font-medium text-ink">Unattached</span>.
-                    </p>
-                    <InputError :message="form.errors.team_name" />
-                    <InputError :message="form.errors.has_team" />
-                </fieldset>
-
-                <fieldset class="space-y-3">
-                    <legend class="text-sm font-medium text-ink">Events</legend>
-                    <p v-if="events.length === 0" class="text-sm text-ink-muted">
-                        No events have been set up for this competition yet.
-                    </p>
-                    <p v-else-if="! hasSwimmerDetails" class="text-sm text-ink-muted">
-                        Enter the swimmer's birthday, gender, and classification to see the events they can join.
-                    </p>
-                    <p v-else-if="eligibleEvents.length === 0" class="text-sm text-ink-muted">
-                        No events are open to this swimmer's classification, age, and gender.
-                    </p>
-                    <div v-else class="grid gap-2 sm:grid-cols-2">
+            <form class="space-y-6" @submit.prevent="submit">
+                <fieldset class="sm-card space-y-3">
+                    <legend class="sr-only">Registration type</legend>
+                    <div class="text-sm font-medium text-ink">Are you registering as an individual or as a team?</div>
+                    <div class="grid gap-3 sm:grid-cols-2">
                         <label
-                            v-for="event in eligibleEvents"
-                            :key="event.id"
-                            class="flex items-center gap-3 rounded-lg border border-surface-muted px-3 py-2 text-sm text-ink hover:border-aqua-deep/40"
+                            class="flex cursor-pointer items-start gap-3 rounded-lg border px-4 py-3 text-sm text-ink"
+                            :class="form.registration_type === 'individual' ? 'border-aqua-deep' : 'border-surface-muted hover:border-aqua-deep/40'"
                         >
                             <input
-                                v-model="form.event_ids"
-                                type="checkbox"
-                                :value="event.id"
-                                class="rounded border-surface-muted text-ink focus:ring-ink/20"
+                                v-model="form.registration_type"
+                                type="radio"
+                                name="registration_type"
+                                value="individual"
+                                class="mt-0.5 border-surface-muted text-ink focus:ring-ink/20"
+                                required
                             >
-                            <span class="flex-1">{{ event.name }}</span>
-                            <span class="text-xs text-ink-muted">{{ genderLabel[event.gender] }}</span>
+                            <span>
+                                <span class="block font-medium">Individual</span>
+                                <span class="block text-ink-muted">One swimmer, entered as Unattached.</span>
+                            </span>
+                        </label>
+                        <label
+                            class="flex cursor-pointer items-start gap-3 rounded-lg border px-4 py-3 text-sm text-ink"
+                            :class="form.registration_type === 'team' ? 'border-aqua-deep' : 'border-surface-muted hover:border-aqua-deep/40'"
+                        >
+                            <input
+                                v-model="form.registration_type"
+                                type="radio"
+                                name="registration_type"
+                                value="team"
+                                class="mt-0.5 border-surface-muted text-ink focus:ring-ink/20"
+                            >
+                            <span>
+                                <span class="block font-medium">Team</span>
+                                <span class="block text-ink-muted">One or more swimmers from the same team.</span>
+                            </span>
                         </label>
                     </div>
-                    <InputError
-                        v-for="message in eventErrors"
-                        :key="message"
-                        :message="message"
-                    />
+                    <InputError :message="form.errors.registration_type" />
                 </fieldset>
 
-                <div class="flex justify-end">
-                    <PrimaryButton
-                        :class="{ 'opacity-25': form.processing }"
-                        :disabled="form.processing"
+                <template v-if="form.registration_type !== ''">
+                    <div v-if="isTeam" class="sm-card">
+                        <div class="max-w-md">
+                            <InputLabel for="team_name" value="Team name" />
+                            <TextInput
+                                id="team_name"
+                                v-model="form.team_name"
+                                type="text"
+                                class="mt-1 block w-full"
+                                required
+                                autocomplete="organization"
+                            />
+                            <InputError class="mt-2" :message="form.errors.team_name" />
+                        </div>
+                    </div>
+
+                    <section
+                        v-for="(swimmer, index) in form.swimmers"
+                        :key="swimmer.key"
+                        class="sm-card space-y-6"
                     >
-                        Register swimmer
-                    </PrimaryButton>
-                </div>
+                        <div v-if="isTeam" class="flex items-center justify-between">
+                            <h2 class="text-base font-semibold text-ink">Swimmer {{ index + 1 }}</h2>
+                            <button
+                                v-if="form.swimmers.length > 1"
+                                type="button"
+                                class="text-sm font-semibold text-red-700 hover:text-red-800"
+                                @click="removeSwimmer(index)"
+                            >
+                                Remove
+                            </button>
+                        </div>
+
+                        <div class="grid gap-5 sm:grid-cols-2">
+                            <div>
+                                <InputLabel :for="`first_name_${swimmer.key}`" value="First name" />
+                                <TextInput
+                                    :id="`first_name_${swimmer.key}`"
+                                    v-model="swimmer.first_name"
+                                    type="text"
+                                    class="mt-1 block w-full"
+                                    required
+                                    autocomplete="off"
+                                />
+                                <InputError class="mt-2" :message="swimmerError(index, 'first_name')" />
+                            </div>
+
+                            <div>
+                                <InputLabel :for="`last_name_${swimmer.key}`" value="Last name" />
+                                <TextInput
+                                    :id="`last_name_${swimmer.key}`"
+                                    v-model="swimmer.last_name"
+                                    type="text"
+                                    class="mt-1 block w-full"
+                                    required
+                                    autocomplete="off"
+                                />
+                                <InputError class="mt-2" :message="swimmerError(index, 'last_name')" />
+                            </div>
+
+                            <div>
+                                <InputLabel :for="`birthdate_${swimmer.key}`" value="Birthday" />
+                                <TextInput
+                                    :id="`birthdate_${swimmer.key}`"
+                                    v-model="swimmer.birthdate"
+                                    type="date"
+                                    class="mt-1 block w-full"
+                                    required
+                                />
+                                <InputError class="mt-2" :message="swimmerError(index, 'birthdate')" />
+                            </div>
+
+                            <div>
+                                <InputLabel :for="`gender_${swimmer.key}`" value="Gender" />
+                                <select
+                                    :id="`gender_${swimmer.key}`"
+                                    v-model="swimmer.gender"
+                                    class="sm-input mt-1 block w-full"
+                                    required
+                                >
+                                    <option disabled value="">Select gender</option>
+                                    <option
+                                        v-for="gender in genders"
+                                        :key="gender.value"
+                                        :value="gender.value"
+                                    >
+                                        {{ gender.label }}
+                                    </option>
+                                </select>
+                                <InputError class="mt-2" :message="swimmerError(index, 'gender')" />
+                            </div>
+
+                            <div class="sm:col-span-2">
+                                <InputLabel :for="`classification_${swimmer.key}`" value="Classification" />
+                                <select
+                                    :id="`classification_${swimmer.key}`"
+                                    v-model="swimmer.classification_id"
+                                    class="sm-input mt-1 block w-full"
+                                    required
+                                >
+                                    <option
+                                        v-for="classification in classifications"
+                                        :key="classification.id"
+                                        :value="classification.id"
+                                    >
+                                        {{ classification.label }}
+                                    </option>
+                                </select>
+                                <InputError class="mt-2" :message="swimmerError(index, 'classification_id')" />
+                            </div>
+                        </div>
+
+                        <fieldset class="space-y-3">
+                            <legend class="text-sm font-medium text-ink">Events</legend>
+                            <p v-if="events.length === 0" class="text-sm text-ink-muted">
+                                No events have been set up for this competition yet.
+                            </p>
+                            <p v-else-if="! hasSwimmerDetails(swimmer)" class="text-sm text-ink-muted">
+                                Enter the swimmer's birthday, gender, and classification to see the events they can join.
+                            </p>
+                            <p v-else-if="eligibleEventsFor(swimmer).length === 0" class="text-sm text-ink-muted">
+                                No events are open to this swimmer's classification, age, and gender.
+                            </p>
+                            <div v-else class="grid gap-2 sm:grid-cols-2">
+                                <label
+                                    v-for="event in eligibleEventsFor(swimmer)"
+                                    :key="event.id"
+                                    class="flex items-center gap-3 rounded-lg border border-surface-muted px-3 py-2 text-sm text-ink hover:border-aqua-deep/40"
+                                >
+                                    <input
+                                        v-model="swimmer.event_ids"
+                                        type="checkbox"
+                                        :value="event.id"
+                                        class="rounded border-surface-muted text-ink focus:ring-ink/20"
+                                    >
+                                    <span class="flex-1">{{ event.name }}</span>
+                                    <span class="text-xs text-ink-muted">{{ genderLabel[event.gender] }}</span>
+                                </label>
+                            </div>
+                            <InputError
+                                v-for="message in swimmerEventErrors(index)"
+                                :key="message"
+                                :message="message"
+                            />
+                        </fieldset>
+                    </section>
+
+                    <InputError :message="form.errors.swimmers" />
+
+                    <div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <button
+                            v-if="isTeam"
+                            type="button"
+                            class="sm-btn-secondary"
+                            @click="addSwimmer"
+                        >
+                            Add another swimmer
+                        </button>
+                        <span v-else />
+                        <PrimaryButton
+                            :class="{ 'opacity-25': form.processing }"
+                            :disabled="form.processing"
+                        >
+                            {{ isTeam ? 'Register swimmers' : 'Register swimmer' }}
+                        </PrimaryButton>
+                    </div>
+                </template>
             </form>
         </div>
     </PublicLayout>
