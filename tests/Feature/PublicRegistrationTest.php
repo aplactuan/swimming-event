@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Enums\EventGender;
+use App\Mail\IndividualRegistrationReceived;
+use App\Mail\TeamRegistrationReceived;
 use App\Models\AgeBracket;
 use App\Models\Classification;
 use App\Models\Competition;
@@ -11,6 +13,7 @@ use App\Models\Participant;
 use App\Models\Team;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -434,6 +437,110 @@ class PublicRegistrationTest extends TestCase
         ]))->assertSessionHasErrors('swimmers.0.event_ids.0');
 
         $this->assertDatabaseCount('participants', 0);
+    }
+
+    public function test_an_individual_registration_emails_the_configured_recipients(): void
+    {
+        Mail::fake();
+        config(['mail.registration_notification_recipients' => ['organizer@example.com', 'secretary@example.com']]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload())
+            ->assertSessionHasNoErrors();
+
+        $participant = Participant::query()->sole();
+
+        Mail::assertQueuedCount(1);
+        Mail::assertQueued(
+            IndividualRegistrationReceived::class,
+            fn (IndividualRegistrationReceived $mail): bool => $mail->hasTo('organizer@example.com')
+                && $mail->hasTo('secretary@example.com')
+                && $mail->competition->is($this->competition)
+                && $mail->participant->is($participant),
+        );
+    }
+
+    public function test_the_individual_registration_email_lists_the_competition_swimmer_birthday_and_date_added(): void
+    {
+        $this->competition->update(['name' => 'Summer Splash 2026']);
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload());
+
+        $mail = new IndividualRegistrationReceived($this->competition, Participant::query()->sole());
+
+        $mail->assertHasSubject('New swimmer registered: Ana Cruz – Summer Splash 2026');
+        $mail->assertSeeInOrderInText([
+            'Summer Splash 2026',
+            'Ana Cruz',
+            'May 14, 2016',
+            'December 1, 2026 10:00 AM',
+            'December 10, 2026',
+        ]);
+    }
+
+    public function test_a_team_registration_sends_one_email_listing_every_swimmer(): void
+    {
+        Mail::fake();
+        config(['mail.registration_notification_recipients' => ['organizer@example.com']]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(),
+            $this->swimmer(['first_name' => 'Bea', 'last_name' => 'Santos', 'birthdate' => '2016-02-03']),
+        ]))->assertSessionHasNoErrors();
+
+        Mail::assertNotQueued(IndividualRegistrationReceived::class);
+        Mail::assertQueuedCount(1);
+        Mail::assertQueued(
+            TeamRegistrationReceived::class,
+            fn (TeamRegistrationReceived $mail): bool => $mail->hasTo('organizer@example.com')
+                && $mail->team->name === 'Sharks Swim Club'
+                && $mail->participants->count() === 2,
+        );
+    }
+
+    public function test_the_team_registration_email_lists_the_competition_team_and_each_swimmers_birthday(): void
+    {
+        $this->competition->update(['name' => 'Summer Splash 2026']);
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload([
+            $this->swimmer(),
+            $this->swimmer(['first_name' => 'Bea', 'last_name' => 'Santos', 'birthdate' => '2016-02-03']),
+        ]));
+
+        $team = Team::query()->where('name', 'Sharks Swim Club')->sole();
+        $participants = Participant::query()->orderBy('first_name')->get();
+
+        $mail = new TeamRegistrationReceived($this->competition, $team, $participants);
+
+        $mail->assertHasSubject('Team registration: Sharks Swim Club added 2 swimmers – Summer Splash 2026');
+        $mail->assertSeeInOrderInText([
+            'Sharks Swim Club',
+            'Summer Splash 2026',
+            'Cruz, Ana',
+            'May 14, 2016',
+            'Santos, Bea',
+            'February 3, 2016',
+        ]);
+    }
+
+    public function test_no_email_is_sent_when_no_recipients_are_configured(): void
+    {
+        Mail::fake();
+        config(['mail.registration_notification_recipients' => []]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload())
+            ->assertSessionHasNoErrors();
+
+        $this->assertDatabaseCount('participants', 1);
+        Mail::assertNothingOutgoing();
+    }
+
+    public function test_no_email_is_sent_when_the_registration_is_invalid(): void
+    {
+        Mail::fake();
+        config(['mail.registration_notification_recipients' => ['organizer@example.com']]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->individualPayload(['first_name' => '']))
+            ->assertSessionHasErrors('swimmers.0.first_name');
+
+        Mail::assertNothingOutgoing();
     }
 
     public function test_the_home_page_lists_competitions_accepting_registrations(): void

@@ -13,6 +13,7 @@ use App\Models\Participant;
 use App\Models\Team;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -65,6 +66,23 @@ class ParticipantTest extends TestCase
         $this->assertFalse($participant->paid);
         $this->assertNull($participant->seed_time_hundredths);
         $this->assertDatabaseCount('event_participant', 0);
+    }
+
+    public function test_admins_adding_a_participant_do_not_trigger_a_registration_email(): void
+    {
+        Mail::fake();
+        config(['mail.registration_notification_recipients' => ['organizer@example.com']]);
+
+        $competition = Competition::factory()->create();
+        $classification = Classification::factory()->create([
+            'competition_id' => $competition->id,
+        ]);
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('participants.store', $competition), $this->validPayload($classification))
+            ->assertSessionHasNoErrors();
+
+        Mail::assertNothingOutgoing();
     }
 
     public function test_authenticated_users_can_create_a_participant_with_a_seed_time(): void

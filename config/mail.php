@@ -115,4 +115,20 @@ return [
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Registration Notification Recipients
+    |--------------------------------------------------------------------------
+    |
+    | The addresses that are emailed whenever an individual or a team registers
+    | swimmers through the public registration form. Separate several addresses
+    | with commas. Leave it empty to turn registration emails off.
+    |
+    */
+
+    'registration_notification_recipients' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('MAIL_REGISTRATION_NOTIFICATION_TO', '')),
+    ))),
+
 ];
