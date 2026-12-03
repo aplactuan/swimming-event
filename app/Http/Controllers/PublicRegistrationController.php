@@ -6,14 +6,20 @@ use App\Enums\EventType;
 use App\Enums\ParticipantGender;
 use App\Enums\RegistrationType;
 use App\Http\Requests\StorePublicRegistrationRequest;
+use App\Mail\IndividualRegistrationReceived;
+use App\Mail\TeamRegistrationReceived;
 use App\Models\Classification;
 use App\Models\Competition;
 use App\Models\Event;
 use App\Models\EventEligibility;
+use App\Models\Participant;
+use App\Models\Team;
 use App\Services\FindOrCreateTeam;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -64,9 +70,10 @@ class PublicRegistrationController extends Controller
 
         $validated = $request->validated();
 
-        DB::transaction(function () use ($competition, $findOrCreateTeam, $validated): void {
-            $isTeam = $validated['registration_type'] === RegistrationType::Team->value;
+        $isTeam = $validated['registration_type'] === RegistrationType::Team->value;
+        $participants = new EloquentCollection;
 
+        $team = DB::transaction(function () use ($competition, $findOrCreateTeam, $validated, $isTeam, $participants): Team {
             $team = $findOrCreateTeam->handle(
                 $competition,
                 $isTeam ? $validated['team_name'] : self::UNATTACHED_TEAM,
@@ -84,12 +91,43 @@ class PublicRegistrationController extends Controller
                 ]);
 
                 $participant->events()->attach($swimmer['event_ids']);
+
+                $participants->push($participant);
             }
+
+            return $team;
         });
+
+        $this->notifyOrganizers($competition, $team, $participants, $isTeam);
 
         return redirect()
             ->route('public-registration.create', $competition)
             ->with('status', 'registration-submitted');
+    }
+
+    /**
+     * Email the configured organizer addresses about the new registration.
+     *
+     * @param  EloquentCollection<int, Participant>  $participants
+     */
+    private function notifyOrganizers(
+        Competition $competition,
+        Team $team,
+        EloquentCollection $participants,
+        bool $isTeam,
+    ): void {
+        /** @var list<string> $recipients */
+        $recipients = config('mail.registration_notification_recipients', []);
+
+        if ($recipients === []) {
+            return;
+        }
+
+        Mail::to($recipients)->queue(
+            $isTeam
+                ? new TeamRegistrationReceived($competition, $team, $participants)
+                : new IndividualRegistrationReceived($competition, $participants->first()),
+        );
     }
 
     /**
