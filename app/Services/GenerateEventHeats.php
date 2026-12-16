@@ -337,20 +337,112 @@ class GenerateEventHeats
 
             $hosts = collect(range(0, $index - 1))
                 ->filter(fn (int $hostIndex): bool => $plans[$hostIndex] !== []
-                    && count($plans[$hostIndex][array_key_last($plans[$hostIndex])]) < $laneCount
                     && $this->isInClassificationFamily($participant, $events[$hostIndex])
                     && $this->ageBracketDistance($events[$hostIndex], $event) !== null)
                 ->sortBy(fn (int $hostIndex): int => (int) $this->ageBracketDistance($events[$hostIndex], $event));
 
-            $hostIndex = $hosts->first();
+            $openHosts = $hosts->filter(fn (int $hostIndex): bool => $this->hasFreeLane($plans[$hostIndex], $laneCount));
+            $hostIndex = $openHosts->first();
 
             if ($hostIndex === null) {
                 continue;
             }
 
-            $plans[$hostIndex][array_key_last($plans[$hostIndex])][] = $entry;
+            $swap = $this->findCloserSwap(
+                $events,
+                $plans,
+                $event,
+                $hosts->reject(fn (int $candidate): bool => $openHosts->contains($candidate))->values()->all(),
+                $openHosts->values()->all(),
+                $participantsById,
+                (int) $this->ageBracketDistance($events[$hostIndex], $event),
+            );
+
+            if ($swap !== null) {
+                $fullLast = array_key_last($plans[$swap['full']]);
+                $moved = $plans[$swap['full']][$fullLast][$swap['position']];
+                $plans[$swap['full']][$fullLast][$swap['position']] = $entry;
+                $plans[$swap['open']][array_key_last($plans[$swap['open']])][] = $moved;
+            } else {
+                $plans[$hostIndex][array_key_last($plans[$hostIndex])][] = $entry;
+            }
+
             $plans[$index] = [];
         }
+    }
+
+    /**
+     * Find a full heat closer in age to the lone entrant whose swimmer could move
+     * to an open heat, so that both ages sit closer than the direct placement.
+     *
+     * The lone entrant takes the moved swimmer's lane; the moved swimmer joins
+     * the open heat as a guest and still scores under their own event.
+     *
+     * @param  list<Event>  $events
+     * @param  array<int, list<list<array{id: string, entry_event_id: string}>>>  $plans
+     * @param  list<int>  $fullHosts
+     * @param  list<int>  $openHosts
+     * @param  Collection<string, Participant>  $participantsById
+     * @return array{full: int, open: int, position: int}|null
+     */
+    private function findCloserSwap(
+        array $events,
+        array $plans,
+        Event $loneEvent,
+        array $fullHosts,
+        array $openHosts,
+        Collection $participantsById,
+        int $directDistance,
+    ): ?array {
+        $eventsById = collect($events)->keyBy(fn (Event $event): string => (string) $event->id);
+        $best = null;
+        $bestDistance = $directDistance;
+
+        foreach ($fullHosts as $fullIndex) {
+            $loneDistance = (int) $this->ageBracketDistance($events[$fullIndex], $loneEvent);
+
+            if ($loneDistance >= $bestDistance) {
+                continue;
+            }
+
+            $lastHeat = $plans[$fullIndex][array_key_last($plans[$fullIndex])];
+
+            foreach ($openHosts as $openIndex) {
+                foreach ($lastHeat as $position => $candidate) {
+                    $candidateEvent = $eventsById->get((string) $candidate['entry_event_id']);
+
+                    if ($candidateEvent === null
+                        || ! $this->isInClassificationFamily($participantsById->get($candidate['id']), $events[$openIndex])) {
+                        continue;
+                    }
+
+                    $movedDistance = $this->ageBracketDistance($candidateEvent, $events[$openIndex]);
+
+                    if ($movedDistance === null) {
+                        continue;
+                    }
+
+                    $distance = max($loneDistance, $movedDistance);
+
+                    if ($distance < $bestDistance) {
+                        $bestDistance = $distance;
+                        $best = ['full' => $fullIndex, 'open' => $openIndex, 'position' => $position];
+                    }
+                }
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * Whether the planned event's last heat still has an empty lane.
+     *
+     * @param  list<list<array{id: string, entry_event_id: string}>>  $plan
+     */
+    private function hasFreeLane(array $plan, int $laneCount): bool
+    {
+        return $plan !== [] && count($plan[array_key_last($plan)]) < $laneCount;
     }
 
     /**
