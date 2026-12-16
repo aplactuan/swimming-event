@@ -20,7 +20,8 @@ class GenerateEventHeats
      * pack full heats and fill leftover lanes with guests from later events
      * whose age bracket is adjacent. Classifications never mix — a Novice
      * swimmer cannot be seated in a Developmental heat. Guests keep scoring
-     * under their home event via entry_event_id.
+     * under their home event via entry_event_id. Where the group allows it,
+     * no heat is left with a single swimmer.
      *
      * @return array{events: int, heats: int} The number of events seeded and heats created.
      */
@@ -175,6 +176,11 @@ class GenerateEventHeats
      * Pack compatible individual events: full heats first, then fill the last
      * heat's empty lanes with guests from later age-adjacent events.
      *
+     * No heat is left with a single swimmer when it can be avoided: a lone
+     * swimmer in a multi-heat event is joined by one from the previous heat,
+     * a lone entrant borrows a swimmer from the nearest later age bracket, and
+     * failing that joins the nearest earlier event's last heat as a guest.
+     *
      * @param  list<Event>  $events
      * @return array{events: int, heats: int}
      */
@@ -195,6 +201,15 @@ class GenerateEventHeats
             );
         }
 
+        /** @var array<int, list<list<array{id: string, entry_event_id: string}>>> $plans */
+        $plans = [];
+
+        foreach ($events as $index => $event) {
+            $plans[$index] = $this->planEventHeats($events, $index, $queues, $participantsById, $laneCount);
+        }
+
+        $this->seatLoneEntrantsWithEarlierEvents($events, $plans, $participantsById, $laneCount);
+
         $fillOrder = self::laneFillOrder($laneCount);
         $seededEvents = 0;
         $heats = 0;
@@ -202,73 +217,13 @@ class GenerateEventHeats
         foreach ($events as $index => $event) {
             $event->heats()->delete();
 
-            $homeIds = $queues[$event->id];
-
-            if ($homeIds === []) {
+            if ($plans[$index] === []) {
                 continue;
             }
 
-            $heatChunks = $this->packIntoHeats($homeIds, $laneCount);
-            $lastIndex = count($heatChunks) - 1;
-            $vacancies = $laneCount - count($heatChunks[$lastIndex]);
-
-            /** @var list<array{id: string, entry_event_id: string}> $taggedHeats */
-            $taggedHeats = [];
-
-            foreach ($heatChunks as $chunkIndex => $chunkIds) {
-                $tagged = array_map(
-                    fn (string $id): array => [
-                        'id' => $id,
-                        'entry_event_id' => $event->id,
-                    ],
-                    $chunkIds,
-                );
-
-                if ($chunkIndex === $lastIndex && $vacancies > 0) {
-                    for (
-                        $donorIndex = $index + 1;
-                        $donorIndex < count($events) && $vacancies > 0;
-                        $donorIndex++
-                    ) {
-                        $donor = $events[$donorIndex];
-
-                        if (! $this->canBorrowGuestsFrom($event, $donor)) {
-                            continue;
-                        }
-
-                        $available = $queues[$donor->id];
-
-                        if ($available === []) {
-                            continue;
-                        }
-
-                        $guests = $this->takeCompatibleGuests(
-                            $event,
-                            $donor,
-                            $available,
-                            $vacancies,
-                        );
-                        $queues[$donor->id] = $available;
-
-                        foreach ($guests as $guestId) {
-                            $tagged[] = [
-                                'id' => $guestId,
-                                'entry_event_id' => $donor->id,
-                            ];
-                        }
-
-                        $vacancies -= count($guests);
-                    }
-                }
-
-                $taggedHeats[] = $tagged;
-            }
-
-            $queues[$event->id] = [];
-
             $heatNumber = 0;
 
-            foreach ($taggedHeats as $heatEntries) {
+            foreach ($plans[$index] as $heatEntries) {
                 $heat = $event->heats()->create(['heat_number' => ++$heatNumber]);
                 $this->createLanes(
                     $heat,
@@ -284,6 +239,182 @@ class GenerateEventHeats
         }
 
         return ['events' => $seededEvents, 'heats' => $heats];
+    }
+
+    /**
+     * Plan one event's heats, taking guests from later events in the group.
+     *
+     * @param  list<Event>  $events
+     * @param  array<string, list<string>>  $queues  Modified in place as entries are seated.
+     * @param  Collection<string, Participant>  $participantsById
+     * @return list<list<array{id: string, entry_event_id: string}>>
+     */
+    private function planEventHeats(
+        array $events,
+        int $index,
+        array &$queues,
+        Collection $participantsById,
+        int $laneCount,
+    ): array {
+        $event = $events[$index];
+        $homeIds = $queues[$event->id];
+        $queues[$event->id] = [];
+
+        if ($homeIds === []) {
+            return [];
+        }
+
+        $heats = array_map(
+            fn (array $chunkIds): array => array_map(
+                fn (string $id): array => ['id' => $id, 'entry_event_id' => $event->id],
+                $chunkIds,
+            ),
+            $this->packIntoHeats($homeIds, $laneCount),
+        );
+        $lastIndex = count($heats) - 1;
+        $vacancies = $laneCount - count($heats[$lastIndex]);
+
+        for ($donorIndex = $index + 1; $donorIndex < count($events) && $vacancies > 0; $donorIndex++) {
+            $donor = $events[$donorIndex];
+
+            if ($queues[$donor->id] === [] || ! $this->canBorrowGuestsFrom($event, $donor)) {
+                continue;
+            }
+
+            $guests = $this->takeCompatibleGuests($event, $donor, $queues[$donor->id], $vacancies);
+
+            foreach ($guests as $guestId) {
+                $heats[$lastIndex][] = ['id' => $guestId, 'entry_event_id' => $donor->id];
+            }
+
+            $vacancies -= count($guests);
+        }
+
+        if (count($heats[$lastIndex]) !== 1) {
+            return $heats;
+        }
+
+        if ($lastIndex > 0) {
+            $heats[$lastIndex][] = array_pop($heats[$lastIndex - 1]);
+
+            return $heats;
+        }
+
+        foreach ($this->laterEventsByAgeDistance($events, $index) as $donor) {
+            $guests = $this->takeCompatibleGuests($event, $donor, $queues[$donor->id], 1);
+
+            if ($guests !== []) {
+                $heats[$lastIndex][] = ['id' => $guests[0], 'entry_event_id' => $donor->id];
+
+                break;
+            }
+        }
+
+        return $heats;
+    }
+
+    /**
+     * Move each remaining lone entrant into the last heat of the nearest earlier
+     * compatible event that still has a free lane, as a guest.
+     *
+     * @param  list<Event>  $events
+     * @param  array<int, list<list<array{id: string, entry_event_id: string}>>>  $plans
+     * @param  Collection<string, Participant>  $participantsById
+     */
+    private function seatLoneEntrantsWithEarlierEvents(
+        array $events,
+        array &$plans,
+        Collection $participantsById,
+        int $laneCount,
+    ): void {
+        foreach ($events as $index => $event) {
+            if ($index === 0 || count($plans[$index]) !== 1 || count($plans[$index][0]) !== 1) {
+                continue;
+            }
+
+            $entry = $plans[$index][0][0];
+            $participant = $participantsById->get($entry['id']);
+
+            $hosts = collect(range(0, $index - 1))
+                ->filter(fn (int $hostIndex): bool => $plans[$hostIndex] !== []
+                    && count($plans[$hostIndex][array_key_last($plans[$hostIndex])]) < $laneCount
+                    && $this->isInClassificationFamily($participant, $events[$hostIndex])
+                    && $this->ageBracketDistance($events[$hostIndex], $event) !== null)
+                ->sortBy(fn (int $hostIndex): int => (int) $this->ageBracketDistance($events[$hostIndex], $event));
+
+            $hostIndex = $hosts->first();
+
+            if ($hostIndex === null) {
+                continue;
+            }
+
+            $plans[$hostIndex][array_key_last($plans[$hostIndex])][] = $entry;
+            $plans[$index] = [];
+        }
+    }
+
+    /**
+     * Later events in the group that share a classification, nearest age bracket first.
+     *
+     * @param  list<Event>  $events
+     * @return list<Event>
+     */
+    private function laterEventsByAgeDistance(array $events, int $index): array
+    {
+        $host = $events[$index];
+
+        return collect(array_slice($events, $index + 1))
+            ->map(fn (Event $donor): array => ['event' => $donor, 'distance' => $this->ageBracketDistance($host, $donor)])
+            ->filter(fn (array $candidate): bool => $candidate['distance'] !== null)
+            ->sortBy('distance')
+            ->pluck('event')
+            ->values()
+            ->all();
+    }
+
+    /**
+     * The smallest age-bracket sort-order gap between two events within a shared
+     * classification, or null when they share no classification with age brackets.
+     */
+    private function ageBracketDistance(Event $first, Event $second): ?int
+    {
+        $sharedClassificationIds = $first->eligibilities
+            ->pluck('classification_id')
+            ->intersect($second->eligibilities->pluck('classification_id'));
+
+        $distance = null;
+
+        foreach ($sharedClassificationIds as $classificationId) {
+            $firstOrders = $first->eligibilities->where('classification_id', $classificationId)
+                ->map(fn ($eligibility): ?int => $eligibility->ageBracket?->sort_order)
+                ->filter(fn (?int $order): bool => $order !== null);
+            $secondOrders = $second->eligibilities->where('classification_id', $classificationId)
+                ->map(fn ($eligibility): ?int => $eligibility->ageBracket?->sort_order)
+                ->filter(fn (?int $order): bool => $order !== null);
+
+            foreach ($firstOrders as $firstOrder) {
+                foreach ($secondOrders as $secondOrder) {
+                    $gap = abs($firstOrder - $secondOrder);
+                    $distance = $distance === null ? $gap : min($distance, $gap);
+                }
+            }
+        }
+
+        return $distance;
+    }
+
+    /**
+     * Whether the participant belongs to one of the event's root classifications.
+     */
+    private function isInClassificationFamily(?Participant $participant, Event $event): bool
+    {
+        if ($participant?->classification === null) {
+            return false;
+        }
+
+        $root = (string) ($participant->classification->parent_id ?? $participant->classification->id);
+
+        return in_array($root, $this->rootClassificationIds($event), true);
     }
 
     /**
