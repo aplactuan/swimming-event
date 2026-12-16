@@ -271,6 +271,39 @@ class PublicRegistrationTest extends TestCase
         $this->assertSame($team->id, Participant::query()->sole()->team_id);
     }
 
+    public function test_an_existing_team_is_reused_regardless_of_letter_case(): void
+    {
+        $team = Team::factory()->create([
+            'competition_id' => $this->competition->id,
+            'name' => 'Santa barbara swim team',
+        ]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer()],
+            'Santa Barbara Swim Team',
+        ))->assertSessionHasNoErrors();
+
+        $this->assertDatabaseCount('teams', 1);
+        $this->assertSame('Santa barbara swim team', $team->fresh()->name);
+        $this->assertSame($team->id, Participant::query()->sole()->team_id);
+    }
+
+    public function test_an_existing_team_with_irregular_spacing_is_reused(): void
+    {
+        $team = Team::factory()->create([
+            'competition_id' => $this->competition->id,
+            'name' => 'Santa  barbara swim   team',
+        ]);
+
+        $this->post(route('public-registration.store', $this->competition), $this->teamPayload(
+            [$this->swimmer()],
+            'Santa Barbara Swim Team',
+        ))->assertSessionHasNoErrors();
+
+        $this->assertDatabaseCount('teams', 1);
+        $this->assertSame($team->id, Participant::query()->sole()->team_id);
+    }
+
     public function test_required_fields_are_validated(): void
     {
         $this->post(route('public-registration.store', $this->competition), [])
