@@ -380,6 +380,79 @@ class GenerateEventHeatsTest extends TestCase
         $this->assertSame([3], $this->swimmersPerHeat($distant));
     }
 
+    public function test_a_lone_entrant_is_joined_by_a_swimmer_from_the_nearest_later_age_bracket(): void
+    {
+        $competition = Competition::factory()->create(['number_of_lane' => 5]);
+        [$sixes, $nines, $fourteens] = $this->compatibleEvents($competition, [
+            ['6', 1],
+            ['9', 4],
+            ['14', 9],
+        ]);
+        $this->enterParticipants($sixes, 1);
+        [$nineYearOld] = $this->enterParticipants($nines, 1);
+        $this->enterParticipants($fourteens, 3);
+
+        app(GenerateEventHeats::class)->generateForCompetition($competition);
+
+        $this->assertSame([2], $this->swimmersPerHeat($sixes));
+        $this->assertSame(0, $nines->heats()->count());
+        $this->assertSame([3], $this->swimmersPerHeat($fourteens));
+
+        $guestLane = $sixes->heatLanes()->where('entry_event_id', $nines->id)->sole();
+        $this->assertSame($nineYearOld->id, $guestLane->participant_id);
+    }
+
+    public function test_a_lone_swimmer_in_the_last_heat_is_joined_by_one_from_the_previous_heat(): void
+    {
+        $competition = Competition::factory()->create(['number_of_lane' => 5]);
+        [$host, $distant] = $this->compatibleEvents($competition, [
+            ['6 and under', 1],
+            ['8 and over', 3],
+        ]);
+        $this->enterParticipants($host, 6);
+        $this->enterParticipants($distant, 3);
+
+        app(GenerateEventHeats::class)->generateForCompetition($competition);
+
+        $this->assertSame([4, 2], $this->swimmersPerHeat($host));
+        $this->assertSame([3], $this->swimmersPerHeat($distant));
+    }
+
+    public function test_a_lone_entrant_in_the_last_event_joins_the_nearest_earlier_event(): void
+    {
+        $competition = Competition::factory()->create(['number_of_lane' => 5]);
+        [$host, $lone] = $this->compatibleEvents($competition, [
+            ['6 and under', 1],
+            ['8 and over', 3],
+        ]);
+        $this->enterParticipants($host, 2);
+        [$loneSwimmer] = $this->enterParticipants($lone, 1);
+
+        app(GenerateEventHeats::class)->generateForCompetition($competition);
+
+        $this->assertSame([3], $this->swimmersPerHeat($host));
+        $this->assertSame(0, $lone->heats()->count());
+        $this->assertSame(
+            $loneSwimmer->id,
+            $host->heatLanes()->where('entry_event_id', $lone->id)->sole()->participant_id,
+        );
+    }
+
+    public function test_a_lone_entrant_stays_alone_when_no_compatible_event_has_swimmers(): void
+    {
+        $competition = Competition::factory()->create(['number_of_lane' => 5]);
+        [$lone, $empty] = $this->compatibleEvents($competition, [
+            ['6 and under', 1],
+            ['8 and over', 3],
+        ]);
+        $this->enterParticipants($lone, 1);
+
+        app(GenerateEventHeats::class)->generateForCompetition($competition);
+
+        $this->assertSame([1], $this->swimmersPerHeat($lone));
+        $this->assertSame(0, $empty->heats()->count());
+    }
+
     public function test_generate_all_does_not_cross_fill_without_age_brackets(): void
     {
         $competition = Competition::factory()->create(['number_of_lane' => 5]);
@@ -773,6 +846,33 @@ class GenerateEventHeatsTest extends TestCase
             ],
         ]);
         $event->load('eligibilities.ageBracket');
+    }
+
+    /**
+     * Same-name, same-gender events in one classification, one per age bracket, in program order.
+     *
+     * @param  list<array{0: string, 1: int}>  $brackets  Bracket name and sort order for each event.
+     * @return list<Event>
+     */
+    private function compatibleEvents(Competition $competition, array $brackets): array
+    {
+        $classificationId = Classification::factory()->create([
+            'competition_id' => $competition->id,
+        ])->id;
+
+        return collect($brackets)
+            ->map(function (array $bracket, int $index) use ($competition, $classificationId): Event {
+                $event = Event::factory()->create([
+                    'competition_id' => $competition->id,
+                    'name' => '25m Kickboard',
+                    'gender' => 'male',
+                    'sort_order' => $index + 1,
+                ]);
+                $this->attachAgeBracketEligibility($event, $bracket[0], $bracket[1], $classificationId);
+
+                return $event;
+            })
+            ->all();
     }
 
     /**
