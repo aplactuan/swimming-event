@@ -1102,6 +1102,16 @@ const formatParticipantName = (participant: Participant) =>
                                     Download blank cards
                                 </a>
                             </div>
+
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                <p class="sm-label min-w-0 flex-1">Participant roster PDF (alphabetical)</p>
+                                <a
+                                    :href="route('competition-participant-roster.pdf', competition.id)"
+                                    class="sm-btn-secondary justify-center sm:shrink-0"
+                                >
+                                    Download roster
+                                </a>
+                            </div>
                         </div>
                     </div>
 
