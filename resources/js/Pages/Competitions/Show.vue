@@ -131,6 +131,13 @@ const laneCardsPdfHref = computed(() => {
     return route('competition-lane-cards.pdf', params);
 });
 
+const blankLaneCardsCount = ref(10);
+
+const blankLaneCardsPdfHref = computed(() => route('competition-lane-cards.blank-pdf', {
+    competition: props.competition.id,
+    count: Math.min(500, Math.max(1, Math.floor(Number(blankLaneCardsCount.value) || 10))),
+}));
+
 /**
  * The competition with its teams attached, for modals that need the team list.
  */
@@ -1073,6 +1080,26 @@ const formatParticipantName = (participant: Participant) =>
                                     class="sm-btn-secondary justify-center sm:shrink-0"
                                 >
                                     Download lane cards
+                                </a>
+                            </div>
+
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+                                <div class="min-w-0 flex-1">
+                                    <label class="sm-label" for="blank-lane-cards-count">Blank lane cards (10 per page)</label>
+                                    <input
+                                        id="blank-lane-cards-count"
+                                        v-model.number="blankLaneCardsCount"
+                                        type="number"
+                                        min="1"
+                                        max="500"
+                                        class="sm-input mt-1 block w-full"
+                                    />
+                                </div>
+                                <a
+                                    :href="blankLaneCardsPdfHref"
+                                    class="sm-btn-secondary justify-center sm:shrink-0"
+                                >
+                                    Download blank cards
                                 </a>
                             </div>
                         </div>

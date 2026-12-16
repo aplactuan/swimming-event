@@ -97,7 +97,7 @@ class LaneCardsPdf extends FPDF
         $innerWidth = $this->cardWidth - 1.5;
 
         $this->SetFont('Helvetica', 'B', 7);
-        $this->Cell($innerWidth, $line, $this->encode($this->truncate($card['meet'], 48)), 0, 1, 'L');
+        $this->Cell($innerWidth, $line, $this->encode($this->truncate($card['meet'], 64)), 0, 1, 'L');
 
         $this->SetX($left);
         $this->SetFont('Helvetica', 'B', 7);
