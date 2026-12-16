@@ -8,6 +8,7 @@ use App\Models\AgeBracket;
 use App\Models\Classification;
 use App\Models\Competition;
 use App\Models\Event;
+use App\Models\Heat;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -233,6 +234,48 @@ class GenerateEventProgramTest extends TestCase
             [self::BACKSTROKE, self::FREESTYLE, '100m Butterfly'],
             Event::query()->orderBy('sort_order')->pluck('name')->all(),
         );
+    }
+
+    public function test_events_without_heats_are_numbered_after_events_with_heats(): void
+    {
+        $user = User::factory()->create();
+        $competition = Competition::factory()->create();
+        [$novice] = $this->classifications($competition);
+        $bracket = $novice->ageBrackets->first();
+
+        $emptyBackstroke = $this->event($competition, self::BACKSTROKE, EventGender::Female, $bracket, 1);
+        $freestyle = $this->event($competition, self::FREESTYLE, EventGender::Female, $bracket, 2);
+        $emptyButterfly = $this->event($competition, '100m Butterfly', EventGender::Female, $bracket, 3);
+        $backstroke = $this->event($competition, self::BACKSTROKE, EventGender::Male, $bracket, 4);
+
+        Heat::factory()->create(['event_id' => $freestyle->id]);
+        Heat::factory()->create(['event_id' => $backstroke->id]);
+
+        $this
+            ->actingAs($user)
+            ->post(route('events.program', $competition), [
+                'columns' => [
+                    ProgramSortColumn::Name->value,
+                    ProgramSortColumn::Gender->value,
+                    ProgramSortColumn::Classification->value,
+                    ProgramSortColumn::AgeBracket->value,
+                ],
+                'gender_order' => [
+                    EventGender::Female->value,
+                    EventGender::Male->value,
+                    EventGender::Mixed->value,
+                ],
+                'name_order' => [self::BACKSTROKE, self::FREESTYLE, '100m Butterfly'],
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('ordered_events_count', 4);
+
+        $this->assertSame(
+            [$backstroke->id, $freestyle->id, $emptyBackstroke->id, $emptyButterfly->id],
+            Event::query()->orderBy('sort_order')->pluck('id')->all(),
+        );
+        $this->assertSame(1, $backstroke->fresh()->sort_order);
+        $this->assertSame(2, $freestyle->fresh()->sort_order);
     }
 
     public function test_it_rejects_incomplete_or_duplicated_orderings(): void

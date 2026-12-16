@@ -138,6 +138,42 @@ class CompetitionMeetProgramPdfTest extends TestCase
         $this->assertSame(EventType::Relay, $event->fresh()->type);
     }
 
+    public function test_events_without_heats_are_left_out_of_the_meet_program(): void
+    {
+        [$competition] = $this->seedProgramMeet();
+
+        Event::factory()->create([
+            'competition_id' => $competition->id,
+            'name' => '100m Butterfly',
+            'gender' => EventGender::Female,
+            'sort_order' => 3,
+        ]);
+
+        $response = $this
+            ->actingAs(User::factory()->create())
+            ->get(route('competition-program.pdf', $competition));
+
+        $response->assertOk();
+
+        $text = $this->pdfText((string) $response->getContent());
+
+        $this->assertStringContainsString('25m Freestyle', $text);
+        $this->assertStringNotContainsString('100m Butterfly', $text);
+        $this->assertStringNotContainsString('No heats generated', $text);
+    }
+
+    /**
+     * Decompress the PDF's content streams so the rendered text can be searched.
+     */
+    private function pdfText(string $pdf): string
+    {
+        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $matches);
+
+        return collect($matches[1])
+            ->map(fn (string $stream): string => @gzuncompress($stream) ?: $stream)
+            ->implode("\n");
+    }
+
     /**
      * @return array{0: Competition, 1: Classification, 2: Classification}
      */
