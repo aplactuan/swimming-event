@@ -9,6 +9,7 @@ import DeleteClassificationModal from '@/Pages/Competitions/Partials/DeleteClass
 import DeleteEventModal from '@/Pages/Competitions/Partials/DeleteEventModal.vue';
 import DeleteParticipantModal from '@/Pages/Competitions/Partials/DeleteParticipantModal.vue';
 import DeleteTeamModal from '@/Pages/Competitions/Partials/DeleteTeamModal.vue';
+import MergeTeamsModal from '@/Pages/Competitions/Partials/MergeTeamsModal.vue';
 import EventFormModal from '@/Pages/Competitions/Partials/EventFormModal.vue';
 import EventGeneratorModal from '@/Pages/Competitions/Partials/EventGeneratorModal.vue';
 import GenerateAllHeatsModal from '@/Pages/Competitions/Partials/GenerateAllHeatsModal.vue';
@@ -88,6 +89,7 @@ const importAgeBracketsModal = ref<{ open: () => void } | null>(null);
 const deleteParticipantModal = ref<{ open: (participant: Participant) => void } | null>(null);
 const teamFormModal = ref<{ open: (team?: Team) => void } | null>(null);
 const deleteTeamModal = ref<{ open: (team: Team) => void } | null>(null);
+const mergeTeamsModal = ref<{ open: () => void } | null>(null);
 const pointRulesModal = ref<{ open: (rules: CompetitionPointRule[]) => void } | null>(null);
 const resultsPdfClassificationId = ref('');
 const programPdfClassificationId = ref('');
@@ -846,14 +848,23 @@ const formatParticipantName = (participant: Participant) =>
                                 Participants belong to a team. Teams also enter relay events.
                             </p>
                         </div>
-                        <button
-                            v-if="! isCompetitionClosed"
-                            type="button"
-                            class="sm-btn-secondary"
-                            @click="teamFormModal?.open()"
-                        >
-                            Add team
-                        </button>
+                        <div v-if="! isCompetitionClosed" class="flex flex-wrap gap-2">
+                            <button
+                                v-if="teams.length >= 2"
+                                type="button"
+                                class="sm-btn-secondary"
+                                @click="mergeTeamsModal?.open()"
+                            >
+                                Merge teams
+                            </button>
+                            <button
+                                type="button"
+                                class="sm-btn-secondary"
+                                @click="teamFormModal?.open()"
+                            >
+                                Add team
+                            </button>
+                        </div>
                     </div>
 
                     <div
@@ -1607,6 +1618,11 @@ const formatParticipantName = (participant: Participant) =>
         />
         <TeamFormModal ref="teamFormModal" :competition="competition" />
         <DeleteTeamModal ref="deleteTeamModal" :competition="competition" />
+        <MergeTeamsModal
+            ref="mergeTeamsModal"
+            :competition="competition"
+            :teams="teams"
+        />
         <PointRulesModal ref="pointRulesModal" :competition="competition" />
         <EventFormModal ref="eventFormModal" :competition="competition" />
         <EventGeneratorModal

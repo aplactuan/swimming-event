@@ -20,6 +20,7 @@ use App\Http\Controllers\PublicRegistrationController;
 use App\Http\Controllers\PublicResultController;
 use App\Http\Controllers\PublicStandingController;
 use App\Http\Controllers\TeamController;
+use App\Http\Controllers\TeamMergeController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicResultController::class, 'home'])->name('home');
@@ -125,6 +126,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/competitions/{competition}/teams', [TeamController::class, 'store'])
             ->middleware('competition.open')
             ->name('teams.store');
+        Route::post('/competitions/{competition}/teams/merge', [TeamMergeController::class, 'store'])
+            ->middleware('competition.open')
+            ->name('teams.merge');
         Route::put('/competitions/{competition}/teams/{team}', [TeamController::class, 'update'])
             ->name('teams.update');
         Route::delete('/competitions/{competition}/teams/{team}', [TeamController::class, 'destroy'])
