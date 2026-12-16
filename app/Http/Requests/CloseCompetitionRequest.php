@@ -58,10 +58,10 @@ class CloseCompetitionRequest extends FormRequest
 
                 if ($missingHeats > 0) {
                     $validator->errors()->add('is_close', sprintf(
-                        '%d %s still %s heats and lanes. Generate heats for every event before closing.',
+                        '%d %s %s swimmers without a lane. Generate heats before closing.',
                         $missingHeats,
                         $missingHeats === 1 ? 'event' : 'events',
-                        $missingHeats === 1 ? 'needs' : 'need',
+                        $missingHeats === 1 ? 'has' : 'have',
                     ));
                 }
             },
