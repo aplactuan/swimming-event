@@ -15,7 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
 class CompetitionMeetProgramPdf
 {
     /**
-     * Stream a Meet Manager-style meet program PDF.
+     * Stream a Meet Manager-style meet program PDF, leaving out events without heats.
      */
     public function download(Competition $competition, ?Classification $classification = null): Response
     {
@@ -34,6 +34,7 @@ class CompetitionMeetProgramPdf
                 'heats.lanes.team',
                 'heats.lanes.relaySwimmers.participant',
             ])
+            ->has('heats')
             ->when(
                 $classification !== null,
                 fn ($query) => $query->eligibleFor([

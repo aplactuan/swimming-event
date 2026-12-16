@@ -25,6 +25,9 @@ class GenerateEventProgram
     /**
      * Reorder a competition's events using a user defined column priority.
      *
+     * Events with heats are numbered first so the program has no gaps; events
+     * without heats follow them in the same column order.
+     *
      * @param  list<string>  $columns  Sort columns from highest to lowest priority.
      * @param  list<string>  $genderOrder  The order the genders should appear in.
      * @param  list<string>  $nameOrder  The order the event names should appear in.
@@ -46,6 +49,7 @@ class GenerateEventProgram
             $events = Event::query()
                 ->whereBelongsTo($competition)
                 ->with('eligibilities')
+                ->withExists('heats')
                 ->get();
 
             if ($events->isEmpty()) {
@@ -166,7 +170,7 @@ class GenerateEventProgram
         array $genderRanks,
         array $nameRanks,
     ): array {
-        $key = [];
+        $key = [$event->heats_exists ? 0 : 1];
 
         foreach ($columns as $column) {
             $key[] = match ($column) {
