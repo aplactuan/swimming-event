@@ -71,14 +71,44 @@ class CompetitionLaneCardsPdf
             }
         }
 
-        $pdf = new LaneCardsPdf;
-        $pdf->build($cards);
-
         $filename = sprintf(
             '%s-lane-cards%s.pdf',
             str($competition->name)->slug(),
             $classification !== null ? '-'.str($classification->name)->slug() : '',
         );
+
+        return $this->pdfResponse($cards, $filename);
+    }
+
+    /**
+     * Stream blank lane cards with only the meet filled in, for writing in by hand.
+     */
+    public function downloadBlank(Competition $competition, int $count): Response
+    {
+        $card = [
+            'meet' => $competition->name.' - '.$competition->competition_date->format('m/d/Y'),
+            'event' => 'Event: ____________________________________________',
+            'heat' => '_____',
+            'lane' => '_____',
+            'seed' => '__________',
+            'name' => 'Name: ________________________',
+            'age' => '_____',
+            'team' => '__________________________',
+        ];
+
+        return $this->pdfResponse(
+            array_fill(0, $count, $card),
+            str($competition->name)->slug().'-blank-lane-cards.pdf',
+        );
+    }
+
+    /**
+     * @param  list<array{meet: string, event: string, heat: string, lane: string, seed: string, name: string, age: string, team: string}>  $cards
+     */
+    private function pdfResponse(array $cards, string $filename): Response
+    {
+        $pdf = new LaneCardsPdf;
+        $pdf->build($cards);
 
         return response($pdf->Output('S'), 200, [
             'Content-Type' => 'application/pdf',

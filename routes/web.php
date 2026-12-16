@@ -61,6 +61,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('competition-program.pdf');
     Route::get('/competitions/{competition}/lane-cards-pdf', [CompetitionLaneCardsController::class, 'pdf'])
         ->name('competition-lane-cards.pdf');
+    Route::get('/competitions/{competition}/blank-lane-cards-pdf', [CompetitionLaneCardsController::class, 'blank'])
+        ->name('competition-lane-cards.blank-pdf');
     Route::get('/competitions/{competition}/results/{event}/pdf', [CompetitionResultController::class, 'eventPdf'])
         ->name('competition-results.event-pdf');
     Route::get('/competitions/{competition}/results/{event}', [CompetitionResultController::class, 'show'])

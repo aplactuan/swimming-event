@@ -114,6 +114,83 @@ class CompetitionLaneCardsPdfTest extends TestCase
             ->assertNotFound();
     }
 
+    public function test_guests_cannot_download_blank_lane_cards(): void
+    {
+        $competition = Competition::factory()->create();
+
+        $this->get(route('competition-lane-cards.blank-pdf', $competition))
+            ->assertRedirect(route('login'));
+    }
+
+    public function test_it_downloads_the_requested_number_of_blank_lane_cards(): void
+    {
+        $competition = Competition::factory()->create(['name' => 'Sample Meet']);
+
+        $response = $this
+            ->actingAs(User::factory()->create())
+            ->get(route('competition-lane-cards.blank-pdf', [
+                'competition' => $competition,
+                'count' => 11,
+            ]));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringContainsString(
+            'sample-meet-blank-lane-cards.pdf',
+            (string) $response->headers->get('content-disposition'),
+        );
+
+        $text = $this->pdfText($response->getContent());
+
+        $this->assertSame(11, substr_count($text, 'Sample Meet - '));
+        $this->assertSame(11, substr_count($text, 'Official Time'));
+        $this->assertStringContainsString('/Count 2', $response->getContent());
+    }
+
+    public function test_blank_lane_cards_default_to_one_page(): void
+    {
+        $competition = Competition::factory()->create(['name' => 'Sample Meet']);
+
+        $response = $this
+            ->actingAs(User::factory()->create())
+            ->get(route('competition-lane-cards.blank-pdf', $competition));
+
+        $response->assertOk();
+        $this->assertSame(10, substr_count($this->pdfText($response->getContent()), 'Official Time'));
+    }
+
+    public function test_a_long_meet_name_is_printed_with_its_full_date(): void
+    {
+        $competition = Competition::factory()->create([
+            'name' => 'Christmas Novice Fun Swim Competition',
+            'competition_date' => '2026-12-17',
+        ]);
+
+        $response = $this
+            ->actingAs(User::factory()->create())
+            ->get(route('competition-lane-cards.blank-pdf', ['competition' => $competition, 'count' => 1]));
+
+        $this->assertStringContainsString(
+            'Christmas Novice Fun Swim Competition - 12/17/2026',
+            $this->pdfText($response->getContent()),
+        );
+    }
+
+    public function test_blank_lane_card_count_must_be_within_range(): void
+    {
+        $competition = Competition::factory()->create();
+        $user = User::factory()->create();
+
+        foreach ([0, 501, 'abc'] as $count) {
+            $this->actingAs($user)
+                ->get(route('competition-lane-cards.blank-pdf', [
+                    'competition' => $competition,
+                    'count' => $count,
+                ]))
+                ->assertSessionHasErrors('count');
+        }
+    }
+
     public function test_events_without_heats_are_left_out_of_the_lane_cards(): void
     {
         [$competition] = $this->seedLaneCardMeet(assignedLanes: 1);
