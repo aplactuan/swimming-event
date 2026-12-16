@@ -45,8 +45,8 @@ defineExpose({ open });
             </h2>
 
             <p class="mt-2 text-sm text-ink-muted">
-                Every event must already have heats, and every heat must have
-                lanes, before
+                Every entered swimmer and relay team must have a lane in a
+                heat before
                 <span class="font-semibold text-ink">{{ competition.name }}</span>
                 can be closed.
             </p>

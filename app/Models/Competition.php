@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 
 #[Fillable([
     'name',
@@ -69,16 +70,39 @@ class Competition extends Model
     /**
      * Count the events that are not ready for the competition to be closed.
      *
-     * An event blocks the close when it has no heats at all, or when one of its
-     * heats has no lanes.
+     * An event blocks the close when one of its heats has no lanes, or when a
+     * swimmer or relay team entered in it has no lane. Entries seated as guests
+     * in another event's heat count as having a lane, and events without
+     * entries never block the close.
      */
     public function countEventsMissingHeats(): int
     {
         return $this->events()
             ->where(fn (Builder $event): Builder => $event
-                ->doesntHave('heats')
-                ->orWhereHas('heats', fn (Builder $heats): Builder => $heats->doesntHave('lanes')))
+                ->whereHas('heats', fn (Builder $heats): Builder => $heats->doesntHave('lanes'))
+                ->orWhereHas('participants', fn (Builder $participants): Builder => $participants->whereNotExists(
+                    fn (QueryBuilder $lanes): QueryBuilder => $this->seatedEntryLanes($lanes, 'participant_id', 'participants.id', 'event_participant.event_id'),
+                ))
+                ->orWhereHas('teams', fn (Builder $teams): Builder => $teams->whereNotExists(
+                    fn (QueryBuilder $lanes): QueryBuilder => $this->seatedEntryLanes($lanes, 'team_id', 'teams.id', 'event_team.event_id'),
+                )))
             ->count();
+    }
+
+    /**
+     * Lanes seating the entry for the event, whether in the event's own heats or as a guest elsewhere.
+     */
+    private function seatedEntryLanes(QueryBuilder $lanes, string $entryColumn, string $entryKey, string $eventKey): QueryBuilder
+    {
+        return $lanes->selectRaw('1')
+            ->from('heat_lanes')
+            ->join('heats', 'heats.id', '=', 'heat_lanes.heat_id')
+            ->whereColumn('heat_lanes.'.$entryColumn, $entryKey)
+            ->where(fn (QueryBuilder $seat): QueryBuilder => $seat
+                ->whereColumn('heat_lanes.entry_event_id', $eventKey)
+                ->orWhere(fn (QueryBuilder $legacy): QueryBuilder => $legacy
+                    ->whereNull('heat_lanes.entry_event_id')
+                    ->whereColumn('heats.event_id', $eventKey)));
     }
 
     /**

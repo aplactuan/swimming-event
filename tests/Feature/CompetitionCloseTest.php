@@ -8,6 +8,7 @@ use App\Models\Competition;
 use App\Models\Event;
 use App\Models\Heat;
 use App\Models\Participant;
+use App\Models\Team;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -61,16 +62,119 @@ class CompetitionCloseTest extends TestCase
         $this->assertFalse($competition->fresh()->is_close);
     }
 
-    public function test_a_competition_with_an_event_missing_heats_cannot_be_closed(): void
+    public function test_a_competition_with_an_entered_event_missing_heats_cannot_be_closed(): void
     {
         $competition = $this->competitionReadyToClose();
-        Event::factory()->create(['competition_id' => $competition->id]);
+        $event = Event::factory()->create(['competition_id' => $competition->id]);
+        $event->participants()->attach(Participant::factory()->create(['competition_id' => $competition->id]));
 
         $response = $this
             ->actingAs(User::factory()->create())
             ->patch(route('competitions.close', $competition));
 
-        $response->assertSessionHasErrors('is_close');
+        $response->assertSessionHasErrors([
+            'is_close' => '1 event has swimmers without a lane. Generate heats before closing.',
+        ]);
+        $this->assertFalse($competition->fresh()->is_close);
+    }
+
+    public function test_an_event_without_entries_or_heats_does_not_block_closing(): void
+    {
+        $competition = $this->competitionReadyToClose();
+        Event::factory()->create(['competition_id' => $competition->id]);
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue($competition->fresh()->is_close);
+    }
+
+    public function test_an_event_whose_swimmers_are_seated_in_another_events_heat_does_not_block_closing(): void
+    {
+        $competition = Competition::factory()->create();
+        $host = Event::factory()->create(['competition_id' => $competition->id]);
+        $guestEvent = Event::factory()->create(['competition_id' => $competition->id]);
+        $guest = Participant::factory()->create(['competition_id' => $competition->id]);
+        $guestEvent->participants()->attach($guest);
+
+        $heat = Heat::factory()->withLanes($competition->number_of_lane)->create(['event_id' => $host->id]);
+        $heat->lanes()->where('lane_number', 1)->update([
+            'participant_id' => $guest->id,
+            'entry_event_id' => $guestEvent->id,
+        ]);
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue($competition->fresh()->is_close);
+    }
+
+    public function test_a_swimmer_entered_after_heats_were_generated_blocks_closing(): void
+    {
+        $competition = Competition::factory()->create();
+        $event = Event::factory()->create(['competition_id' => $competition->id]);
+        $seated = Participant::factory()->create(['competition_id' => $competition->id]);
+        $late = Participant::factory()->create(['competition_id' => $competition->id]);
+        $event->participants()->attach([$seated->id, $late->id]);
+
+        $heat = Heat::factory()->withLanes($competition->number_of_lane)->create(['event_id' => $event->id]);
+        $heat->assignLane(1, $seated);
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasErrors('is_close');
+
+        $this->assertFalse($competition->fresh()->is_close);
+    }
+
+    public function test_a_swimmer_seated_in_the_same_event_under_another_events_entry_still_blocks_closing(): void
+    {
+        $competition = Competition::factory()->create();
+        $event = Event::factory()->create(['competition_id' => $competition->id]);
+        $otherEvent = Event::factory()->create(['competition_id' => $competition->id]);
+        $swimmer = Participant::factory()->create(['competition_id' => $competition->id]);
+        $event->participants()->attach($swimmer);
+        $otherEvent->participants()->attach($swimmer);
+
+        $heat = Heat::factory()->withLanes($competition->number_of_lane)->create(['event_id' => $otherEvent->id]);
+        $heat->assignLane(1, $swimmer);
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasErrors('is_close');
+
+        $this->assertFalse($competition->fresh()->is_close);
+    }
+
+    public function test_a_lane_without_an_entry_event_counts_for_its_own_event(): void
+    {
+        $competition = Competition::factory()->create();
+        $event = Event::factory()->create(['competition_id' => $competition->id]);
+        $swimmer = Participant::factory()->create(['competition_id' => $competition->id]);
+        $event->participants()->attach($swimmer);
+
+        $heat = Heat::factory()->withLanes($competition->number_of_lane)->create(['event_id' => $event->id]);
+        $heat->lanes()->where('lane_number', 1)->update(['participant_id' => $swimmer->id, 'entry_event_id' => null]);
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue($competition->fresh()->is_close);
+    }
+
+    public function test_a_relay_team_without_a_lane_blocks_closing(): void
+    {
+        $competition = $this->competitionReadyToClose();
+        $relay = Event::factory()->create(['competition_id' => $competition->id]);
+        $relay->teams()->attach(Team::factory()->create(['competition_id' => $competition->id]));
+
+        $this->actingAs(User::factory()->create())
+            ->patch(route('competitions.close', $competition))
+            ->assertSessionHasErrors('is_close');
+
         $this->assertFalse($competition->fresh()->is_close);
     }
 
@@ -114,7 +218,7 @@ class CompetitionCloseTest extends TestCase
                 'first_name' => 'Ava',
                 'last_name' => 'Cruz',
                 'gender' => 'female',
-                'team_id' => \App\Models\Team::factory()->create([
+                'team_id' => Team::factory()->create([
                     'competition_id' => $competition->id,
                     'name' => 'Dolphins',
                 ])->id,
