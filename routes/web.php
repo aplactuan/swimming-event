@@ -5,6 +5,7 @@ use App\Http\Controllers\ClassificationController;
 use App\Http\Controllers\CompetitionController;
 use App\Http\Controllers\CompetitionHeatController;
 use App\Http\Controllers\CompetitionLaneCardsController;
+use App\Http\Controllers\CompetitionParticipantRosterController;
 use App\Http\Controllers\CompetitionPointRuleController;
 use App\Http\Controllers\CompetitionProgramController;
 use App\Http\Controllers\CompetitionResultController;
@@ -63,6 +64,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('competition-lane-cards.pdf');
     Route::get('/competitions/{competition}/blank-lane-cards-pdf', [CompetitionLaneCardsController::class, 'blank'])
         ->name('competition-lane-cards.blank-pdf');
+    Route::get('/competitions/{competition}/participant-roster-pdf', [CompetitionParticipantRosterController::class, 'pdf'])
+        ->name('competition-participant-roster.pdf');
     Route::get('/competitions/{competition}/results/{event}/pdf', [CompetitionResultController::class, 'eventPdf'])
         ->name('competition-results.event-pdf');
     Route::get('/competitions/{competition}/results/{event}', [CompetitionResultController::class, 'show'])
