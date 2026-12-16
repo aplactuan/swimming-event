@@ -438,6 +438,37 @@ class GenerateEventHeatsTest extends TestCase
         );
     }
 
+    public function test_a_lone_entrant_swaps_into_a_closer_full_heat_instead_of_joining_a_far_age_bracket(): void
+    {
+        $competition = Competition::factory()->create(['number_of_lane' => 4]);
+        [$six, $eight, $eleven, $twelve, $lone] = $this->compatibleEvents($competition, [
+            ['6', 2],
+            ['8', 4],
+            ['11', 7],
+            ['12', 8],
+            ['5 and under', 1],
+        ]);
+        $this->enterParticipants($six, 4);
+        $this->enterParticipants($eight, 4);
+        $this->enterParticipants($eleven, 1);
+        $this->enterParticipants($twelve, 1);
+        [$loneSwimmer] = $this->enterParticipants($lone, 1);
+
+        app(GenerateEventHeats::class)->generateForCompetition($competition);
+
+        $this->assertSame([4], $this->swimmersPerHeat($six));
+        $this->assertSame(0, $six->heatLanes()->where('entry_event_id', '!=', $six->id)->count());
+        $this->assertSame([4], $this->swimmersPerHeat($eight));
+        $this->assertSame(
+            $loneSwimmer->id,
+            $eight->heatLanes()->where('entry_event_id', $lone->id)->sole()->participant_id,
+        );
+        $this->assertSame([3], $this->swimmersPerHeat($eleven));
+        $this->assertSame(1, $eleven->heatLanes()->where('entry_event_id', $eight->id)->count());
+        $this->assertSame(1, $eleven->heatLanes()->where('entry_event_id', $twelve->id)->count());
+        $this->assertSame(0, $lone->heats()->count());
+    }
+
     public function test_a_lone_entrant_stays_alone_when_no_compatible_event_has_swimmers(): void
     {
         $competition = Competition::factory()->create(['number_of_lane' => 5]);
