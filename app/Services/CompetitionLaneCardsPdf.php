@@ -33,6 +33,7 @@ class CompetitionLaneCardsPdf
                 'heats.lanes.team',
                 'heats.lanes.relaySwimmers.participant',
             ])
+            ->has('heats')
             ->when(
                 $classification !== null,
                 fn ($query) => $query->eligibleFor([
