@@ -4,11 +4,14 @@ namespace App\Services;
 
 use App\Enums\EventGender;
 use App\Enums\HeatLaneStatus;
+use App\Models\AgeBracket;
 use App\Models\Classification;
 use App\Models\Competition;
 use App\Models\Event;
 use App\Models\HeatLane;
+use App\Models\Participant;
 use App\Support\Pdf\ResultsBookPdf;
+use Illuminate\Support\Collection;
 use Symfony\Component\HttpFoundation\Response;
 
 class CompetitionResultsPdf
@@ -29,6 +32,31 @@ class CompetitionResultsPdf
             );
         }
 
+        $sections = $this->sections($competition, $classification);
+
+        $scopeLabel = $classification?->name ?? 'All events';
+
+        return $this->stream(
+            competition: $competition,
+            sections: $sections,
+            scopeLabel: $scopeLabel,
+            filenameSuffix: $classification !== null ? '-'.str($classification->name)->slug() : '',
+        );
+    }
+
+    /**
+     * Build one results section per age bracket rather than per event.
+     *
+     * Individual swimmers are grouped by classification, event name, gender
+     * and the age bracket their birthdate falls in, so every swimmer who
+     * qualifies for e.g. "Novice 25m Freestyle Girls, 6 years old" is ranked
+     * together even when they swam in different events or heats. Relays
+     * stay one section per event.
+     *
+     * @return list<array{heading: string, rows: list<array{place: string, name: string, age: string, team: string, time: string, points: string}>}>
+     */
+    public function sections(Competition $competition, ?Classification $classification = null): array
+    {
         $events = $competition->events()
             ->with([
                 'eligibilities.classification',
@@ -42,23 +70,63 @@ class CompetitionResultsPdf
             )
             ->get();
 
-        $sections = $events->map(function (Event $event) use ($competition): array {
-            $scored = $this->scoring->scoreEvent($event, $competition);
+        $classifications = $competition->classifications()
+            ->with(['ageBrackets', 'parent.ageBrackets'])
+            ->get()
+            ->keyBy('id');
 
-            return [
-                'heading' => $this->eventHeading($event),
-                'rows' => $scored->map(fn (array $row): array => $this->rowPayload($row))->all(),
-            ];
-        })->all();
+        /** @var array<string, array{heading: string, classification_id: string|null, order: array{0: int, 1: int, 2: int}, lanes: list<HeatLane>}> $groups */
+        $groups = [];
 
-        $scopeLabel = $classification?->name ?? 'All events';
+        $addToGroup = function (array $group, ?HeatLane $lane) use (&$groups): void {
+            if (! isset($groups[$group['key']])) {
+                $groups[$group['key']] = [
+                    'heading' => $group['heading'],
+                    'classification_id' => $group['classification_id'],
+                    'order' => $group['order'],
+                    'lanes' => [],
+                ];
+            }
 
-        return $this->stream(
-            competition: $competition,
-            sections: $sections,
-            scopeLabel: $scopeLabel,
-            filenameSuffix: $classification !== null ? '-'.str($classification->name)->slug() : '',
-        );
+            $groups[$group['key']]['order'] = min($groups[$group['key']]['order'], $group['order']);
+
+            if ($lane !== null) {
+                $groups[$group['key']]['lanes'][] = $lane;
+            }
+        };
+
+        foreach ($events as $event) {
+            foreach ($this->eventGroups($event) as $group) {
+                $addToGroup($group, null);
+            }
+
+            foreach ($this->scoring->scoreEvent($event, $competition) as $row) {
+                $addToGroup($this->bracketGroup($event, $row['lane'], $classifications), $row['lane']);
+            }
+        }
+
+        if ($classification !== null) {
+            $groups = array_filter(
+                $groups,
+                fn (array $group): bool => $group['classification_id'] === null
+                    || $group['classification_id'] === $classification->id,
+            );
+        }
+
+        uasort($groups, fn (array $a, array $b): int => $a['order'] <=> $b['order']);
+
+        $pointMap = $this->scoring->pointMap($competition);
+
+        return array_values(array_map(
+            fn (array $group): array => [
+                'heading' => $group['heading'],
+                'rows' => $this->scoring
+                    ->rankLanes(collect($group['lanes']), $pointMap)
+                    ->map(fn (array $row): array => $this->rowPayload($row))
+                    ->all(),
+            ],
+            $groups,
+        ));
     }
 
     /**
@@ -139,7 +207,7 @@ class CompetitionResultsPdf
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, array{lane: HeatLane, place: int|null, points: float|null, status: string}>  $scored
+     * @param  Collection<int, array{lane: HeatLane, place: int|null, points: float|null, status: string}>  $scored
      * @return list<array{place: string, name: string, age: string, team: string, time: string, points: string}>
      */
     private function rowsForExport($scored, bool $reRank): array
@@ -169,6 +237,138 @@ class CompetitionResultsPdf
         })->all();
     }
 
+    /**
+     * The sections an event heads even when nobody swam it.
+     *
+     * @return list<array{key: string, heading: string, classification_id: string|null, order: array{0: int, 1: int, 2: int}}>
+     */
+    private function eventGroups(Event $event): array
+    {
+        $eligibilities = $event->eligibilities->filter(
+            fn ($eligibility): bool => $eligibility->classification !== null,
+        );
+
+        if ($event->isRelay() || $eligibilities->isEmpty()) {
+            return [$this->eventGroup($event)];
+        }
+
+        return $eligibilities
+            ->map(fn ($eligibility): array => $this->bracketGroupFor(
+                $event,
+                $eligibility->classification,
+                $eligibility->ageBracket,
+            ))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Resolve the results section a lane belongs to.
+     *
+     * @param  Collection<string, Classification>  $classifications
+     * @return array{key: string, heading: string, classification_id: string|null, order: array{0: int, 1: int, 2: int}}
+     */
+    private function bracketGroup(Event $event, HeatLane $lane, $classifications): array
+    {
+        $participant = $lane->participant;
+        $participantClassification = $participant !== null
+            ? $classifications->get($participant->classification_id)
+            : null;
+
+        if ($event->isRelay() || $participant === null || $participantClassification === null) {
+            return $this->eventGroup($event);
+        }
+
+        return $this->bracketGroupFor(
+            $event,
+            $participantClassification,
+            $this->participantAgeBracket($participant, $participantClassification, $event),
+        );
+    }
+
+    /**
+     * @return array{key: string, heading: string, classification_id: string|null, order: array{0: int, 1: int, 2: int}}
+     */
+    private function eventGroup(Event $event): array
+    {
+        return [
+            'key' => 'event|'.$event->id,
+            'heading' => $this->eventHeading($event),
+            'classification_id' => null,
+            'order' => [(int) $event->sort_order, 0, 0],
+        ];
+    }
+
+    /**
+     * @return array{key: string, heading: string, classification_id: string|null, order: array{0: int, 1: int, 2: int}}
+     */
+    private function bracketGroupFor(Event $event, Classification $classification, ?AgeBracket $ageBracket): array
+    {
+        return [
+            'key' => implode('|', [
+                'bracket',
+                $classification->id,
+                mb_strtolower(trim($event->name)),
+                $event->gender->value,
+                $ageBracket?->id ?? '',
+            ]),
+            'heading' => $this->bracketHeading($event, $classification, $ageBracket),
+            'classification_id' => $classification->id,
+            'order' => [
+                (int) $event->sort_order,
+                (int) $classification->sort_order,
+                (int) ($ageBracket?->sort_order ?? PHP_INT_MAX),
+            ],
+        ];
+    }
+
+    /**
+     * The age bracket the swimmer's birthdate falls in, falling back to the
+     * bracket of the event they were entered under.
+     */
+    private function participantAgeBracket(
+        Participant $participant,
+        Classification $classification,
+        Event $event,
+    ): ?AgeBracket {
+        if ($participant->birthdate !== null) {
+            $matching = $classification->effectiveAgeBrackets()->first(
+                fn (AgeBracket $ageBracket): bool => $ageBracket->matchesBirthdate($participant->birthdate),
+            );
+
+            if ($matching !== null) {
+                return $matching;
+            }
+        }
+
+        $eligibility = $event->eligibilities->firstWhere('classification_id', $classification->id)
+            ?? $event->eligibilities->first();
+
+        return $eligibility?->ageBracket;
+    }
+
+    private function bracketHeading(Event $event, Classification $classification, ?AgeBracket $ageBracket): string
+    {
+        $heading = implode(' ', array_filter([
+            $classification->name,
+            $event->name,
+            $this->genderLabel($event->gender),
+        ]));
+
+        return $ageBracket !== null
+            ? $heading.', '.$ageBracket->name
+            : $heading;
+    }
+
+    private function genderLabel(EventGender $gender): string
+    {
+        return match ($gender) {
+            EventGender::Male => 'Boys',
+            EventGender::Female => 'Girls',
+            EventGender::Mixed => 'Mixed',
+        };
+    }
+
     private function eventHeading(Event $event): string
     {
         $ages = $event->eligibilities
@@ -178,11 +378,7 @@ class CompetitionResultsPdf
             ->values()
             ->implode(', ');
 
-        $gender = match ($event->gender) {
-            EventGender::Male => 'Boys',
-            EventGender::Female => 'Girls',
-            EventGender::Mixed => 'Mixed',
-        };
+        $gender = $this->genderLabel($event->gender);
 
         return trim(implode('  ', array_filter([
             'Event '.$event->sort_order,

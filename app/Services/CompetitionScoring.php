@@ -66,11 +66,25 @@ class CompetitionScoring
                 'team',
                 'relaySwimmers.participant',
             ])
-            ->get()
+            ->get();
+
+        return $this->rankLanes($lanes, $pointMap);
+    }
+
+    /**
+     * Rank any set of lanes fastest first and assign places and points.
+     *
+     * @param  Collection<int, HeatLane>  $lanes
+     * @param  array<int, float>  $pointMap
+     * @return Collection<int, array{lane: HeatLane, place: int|null, points: float|null, status: string}>
+     */
+    public function rankLanes(Collection $lanes, array $pointMap): Collection
+    {
+        $sorted = $lanes
             ->sortBy(fn (HeatLane $lane): array => $this->sortKey($lane))
             ->values();
 
-        return $this->assignPlacesAndPoints($lanes, $pointMap);
+        return $this->assignPlacesAndPoints($sorted, $pointMap);
     }
 
     /**
